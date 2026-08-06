@@ -1,0 +1,27 @@
+Scribe
+
+This note is just text. Delete it - that's the whole onboarding.
+
+Nothing was configured for you, and nothing will be asked later.
+Spelling correction, AI and sync are off. They live in settings
+(Ctrl+,) for whenever you want them, and Scribe won't raise them
+again on its own.
+
+Your text goes into a journal on every keystroke, before anything
+calls it "saved". The strip at the bottom right is that journal:
+amber marks are written, blue marks are flushed to disk. Kill
+Scribe mid-sentence and the sentence comes back.
+
+Press Ctrl+K. Everything Scribe can do is in there, with its
+shortcut next to it, so nothing important lives only in this note
+- which you are meant to delete. Type a number in that box to jump
+to a line.
+
+Two more worth knowing now:
+
+  Ctrl+Alt+Space  a new scratch note, from inside any other app
+  Ctrl+Shift+Z    zen mode, which hides everything but the text
+
+Files keep the encoding and line endings they came with. Scribe
+won't quietly turn CRLF into LF, or a Windows-1252 file into
+UTF-8. Both are shown in the status bar, and both are clickable.

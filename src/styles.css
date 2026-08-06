@@ -1,0 +1,1270 @@
+/* Scribe — the palette is semantic, not decorative.
+   Amber means "in the journal". Blue means "flushed to disk". Nothing else is coloured. */
+
+:root {
+  --paper: #f6f7f5;
+  --raised: #ecefea;
+  --ink: #1b1f1d;
+  --ink-soft: #6b726e;
+  --ink-faint: #9aa09c;
+  --rule: #dcdfda;
+  --sunk: #e2e5e0;
+  --flushed: #2f5d7c;
+  --pending: #a8742a;
+  --danger: #8c3b2f;
+
+  --font-text: "Cascadia Mono", "Consolas", ui-monospace, "SF Mono", monospace;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+
+  --strip-h: 30px;
+  --status-h: 24px;
+  --label: 10.5px;
+  --editor-size: 14px;
+  --editor-leading: 1.65;
+
+  color-scheme: light;
+}
+
+/* Dark is a warm near-black, not #000 — a flat black surface loses the sense of a
+   page and makes the amber/blue journal marks glare. Declared twice so an explicit
+   choice in settings beats the system preference in both directions. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #151917;
+    --raised: #1d2220;
+    --ink: #e3e7e3;
+    --ink-soft: #8f9793;
+    --ink-faint: #616966;
+    --rule: #2a302d;
+    --sunk: #0d100f;
+    --flushed: #7fb0cf;
+    --pending: #d3a257;
+    --danger: #d4796a;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --paper: #151917;
+  --raised: #1d2220;
+  --ink: #e3e7e3;
+  --ink-soft: #8f9793;
+  --ink-faint: #616966;
+  --rule: #2a302d;
+  --sunk: #0d100f;
+  --flushed: #7fb0cf;
+  --pending: #d3a257;
+  --danger: #d4796a;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Several panels below set display:flex, which outranks the UA rule for [hidden]
+   and would leave them permanently on screen. This has to win. */
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+/* ---------- top bar ---------- */
+
+.topbar {
+  display: flex;
+  align-items: stretch;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px 0 4px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+}
+
+.menubar {
+  display: flex;
+  align-items: stretch;
+}
+
+.menu-top {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  padding: 0 10px;
+  cursor: default;
+}
+
+.menu-top:hover,
+.menu-top[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.menu-pop {
+  position: fixed;
+  z-index: 40;
+  min-width: 216px;
+  padding: 4px 0;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--sunk) 45%, transparent);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 5px 12px 5px 26px;
+  text-align: left;
+  cursor: default;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  color: var(--ink);
+  position: relative;
+}
+
+.menu-item:hover {
+  background: color-mix(in srgb, var(--flushed) 16%, transparent);
+}
+
+.menu-item[disabled] {
+  color: var(--ink-faint);
+}
+
+.menu-item[disabled]:hover {
+  background: transparent;
+}
+
+.menu-item .mi-label {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.menu-item .mi-keys {
+  font-family: var(--font-text);
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+/* a ticked option uses the same blue as everything else that means "on" */
+.menu-item[data-checked="true"]::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--flushed);
+}
+
+.menu-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--rule);
+}
+
+.topbtn {
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--raised);
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  padding: 4px 11px;
+  cursor: default;
+}
+
+.topbtn:hover {
+  border-color: var(--ink-faint);
+  color: var(--ink);
+}
+
+.topstate {
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  padding-right: 4px;
+}
+
+body.zen .topbar {
+  display: none;
+}
+
+/* ---------- library ---------- */
+
+/* the library replaces the editing surface rather than floating over it */
+body.lib .workarea,
+body.lib .strip,
+body.lib .findbar,
+body.lib .find-results {
+  display: none;
+}
+
+.library {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--paper);
+  padding: 26px 30px 30px;
+}
+
+.lib-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.lib-title {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.lib-sub {
+  margin: 5px 0 0;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  max-width: 60ch;
+  line-height: 1.5;
+}
+
+.lib-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.lib-body {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  padding-top: 20px;
+}
+
+.lib-group-name {
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  margin-bottom: 8px;
+}
+
+.lib-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.lib-item {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--rule);
+  background: transparent;
+  padding: 9px 6px;
+  text-align: left;
+  cursor: default;
+  font-family: var(--font-ui);
+}
+
+.lib-item:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.lib-name {
+  flex: 1;
+  font-size: 13px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lib-meta {
+  font-family: var(--font-text);
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+/* a note that lives only in the cloud is marked in the sync colour */
+.lib-tag {
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--flushed);
+  white-space: nowrap;
+}
+
+.lib-empty {
+  font-size: 12px;
+  color: var(--ink-soft);
+  line-height: 1.6;
+  max-width: 62ch;
+}
+
+.lib-empty a {
+  color: var(--flushed);
+  cursor: default;
+}
+
+/* ---------- tab strip ---------- */
+
+.strip {
+  display: flex;
+  align-items: stretch;
+  height: var(--strip-h);
+  min-height: var(--strip-h);
+  background: var(--raised);
+  border-bottom: 1px solid var(--rule);
+}
+
+.tabs {
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 12px;
+  max-width: 210px;
+  border: 0;
+  border-right: 1px solid var(--rule);
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.tab:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.tab[aria-selected="true"] {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* the unsaved dot is amber: same language as the journal ticks */
+.tab-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--pending);
+  flex: none;
+  opacity: 0;
+}
+
+.tab[data-dirty="true"] .tab-dot {
+  opacity: 1;
+}
+
+.tab-close {
+  border: 0;
+  background: transparent;
+  color: var(--ink-faint);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+  cursor: default;
+  opacity: 0;
+}
+
+.tab:hover .tab-close,
+.tab[aria-selected="true"] .tab-close {
+  opacity: 1;
+}
+
+.tab-close:hover {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  color: var(--ink);
+}
+
+.strip-gap {
+  flex: 1;
+}
+
+.glyph {
+  border: 0;
+  border-right: 1px solid var(--rule);
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  width: 30px;
+  cursor: default;
+}
+
+.glyph:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+
+.chip {
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  padding: 0 11px;
+  cursor: default;
+}
+
+.chip:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+
+/* ---------- find ---------- */
+
+.findbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 8px 0 12px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--rule);
+}
+
+.findbar input {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: 12px;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.findbar input::placeholder {
+  color: var(--ink-faint);
+}
+
+.find-count {
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.06em;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+.find-results {
+  max-height: 190px;
+  overflow-y: auto;
+  background: var(--raised);
+  border-bottom: 1px solid var(--rule);
+}
+
+.hit {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 4px 12px;
+  font-family: var(--font-text);
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  text-align: left;
+  cursor: default;
+}
+
+.hit:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.hit-where {
+  color: var(--ink-faint);
+  white-space: nowrap;
+  font-size: var(--label);
+  flex: none;
+}
+
+.hit-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hit mark {
+  background: color-mix(in srgb, var(--flushed) 28%, transparent);
+  color: var(--ink);
+}
+
+/* ---------- editor ---------- */
+
+.canvas {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--paper);
+  overflow: hidden;
+}
+
+#editor {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: var(--editor-size);
+  line-height: var(--editor-leading);
+  padding: 14px 18px 18px 20px;
+  tab-size: 4;
+  -webkit-user-select: text;
+  user-select: text;
+  white-space: pre;
+  overflow: auto;
+}
+
+/* Wrapped prose gets a reading measure. Unwrapped text is logs and code, where
+   truncating the column would be actively wrong, so it stays full width. */
+#editor.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: calc(72ch + 40px);
+  margin: 0 auto;
+}
+
+/* ---------- line numbers (unwrapped only; with wrap on, one line is many rows) ---------- */
+
+.gutter {
+  flex: none;
+  overflow: hidden;
+  padding-top: 14px;
+  background: var(--paper);
+  border-right: 1px solid var(--rule);
+  font-family: var(--font-text);
+  font-size: var(--editor-size);
+  line-height: var(--editor-leading);
+  color: var(--ink-faint);
+  text-align: right;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.gutter-inner {
+  padding: 0 8px 0 12px;
+  will-change: transform;
+}
+
+.gutter-line {
+  white-space: pre;
+}
+
+.gutter-line.current {
+  color: var(--ink-soft);
+}
+
+#editor::selection {
+  background: color-mix(in srgb, var(--flushed) 30%, transparent);
+}
+
+/* ---------- contextual consent ---------- */
+
+.consent {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 14px;
+  background: var(--raised);
+  border-top: 1px solid var(--rule);
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.consent-text {
+  flex: 1;
+}
+
+.consent-keys {
+  color: var(--ink-soft);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.consent-sep {
+  margin: 0 6px;
+  color: var(--ink-faint);
+}
+
+kbd {
+  font-family: var(--font-text);
+  font-size: 10.5px;
+  border: 1px solid var(--rule);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  padding: 1px 5px;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+/* ---------- status bar ---------- */
+
+.status {
+  display: flex;
+  align-items: center;
+  height: var(--status-h);
+  min-height: var(--status-h);
+  padding: 0 10px 0 14px;
+  background: var(--raised);
+  border-top: 1px solid var(--rule);
+  white-space: nowrap;
+}
+
+.stat {
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.stat-btn {
+  border: 0;
+  background: transparent;
+  padding: 0 8px;
+  height: 100%;
+  cursor: default;
+}
+
+.stat-btn:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+
+#stat-caret {
+  min-width: 104px;
+}
+
+.status-gap {
+  flex: 1;
+}
+
+/* ---------- sync cloud + account badge ---------- */
+
+.cloud {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-faint);
+  padding: 0 8px;
+  height: 100%;
+  cursor: default;
+}
+
+.cloud:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.cloud svg {
+  display: block;
+}
+
+.cloud-label {
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.cloud[data-state="synced"] {
+  color: var(--flushed);
+}
+
+.cloud[data-state="pending"],
+.cloud[data-state="syncing"] {
+  color: var(--pending);
+}
+
+.cloud[data-state="error"] {
+  color: var(--danger);
+}
+
+/* signed in, sync on, nothing exchanged yet */
+.cloud[data-state="idle"] {
+  color: var(--ink-soft);
+}
+
+/* a note excluded from sync shows the cloud struck through */
+.cloud[data-state="off"] {
+  color: var(--ink-faint);
+}
+
+.badge {
+  width: 17px;
+  height: 17px;
+  margin: 0 6px 0 2px;
+  border: 1px solid var(--rule);
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  line-height: 1;
+  text-transform: uppercase;
+  cursor: default;
+  padding: 0;
+}
+
+.badge:hover {
+  border-color: var(--flushed);
+  color: var(--flushed);
+}
+
+.badge[data-tier="plus"] {
+  border-color: color-mix(in srgb, var(--flushed) 55%, var(--rule));
+  color: var(--flushed);
+}
+
+/* the signature: a tape reader for durability.
+   one mark per journal append; it turns blue when that append is fsynced. */
+.durability {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-right: 4px;
+}
+
+.ticks {
+  display: flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 11px;
+  width: 62px;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+.tick {
+  width: 2px;
+  background: var(--pending);
+  border-radius: 0.5px;
+  flex: none;
+}
+
+.tick.flushed {
+  background: var(--flushed);
+}
+
+#stat-durability {
+  min-width: 132px;
+  text-align: right;
+}
+
+#stat-durability[data-state="pending"] {
+  color: var(--pending);
+}
+
+#stat-durability[data-state="flushed"] {
+  color: var(--flushed);
+}
+
+#stat-durability[data-state="error"] {
+  color: var(--danger);
+}
+
+/* ---------- settings sheet ---------- */
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--sunk) 62%, transparent);
+}
+
+.sheet {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(560px, calc(100% - 48px));
+  max-height: calc(100% - 56px);
+  overflow-y: auto;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  box-shadow: 0 18px 48px color-mix(in srgb, var(--sunk) 45%, transparent);
+  padding: 22px 24px 16px;
+}
+
+.sheet-title {
+  margin: 0;
+  font-size: var(--label);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  font-weight: 600;
+}
+
+.sheet-lede {
+  margin: 10px 0 20px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-soft);
+  max-width: 46ch;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.setting {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 16px;
+  padding: 14px 0;
+  border-top: 1px solid var(--rule);
+  align-items: start;
+}
+
+.setting-name {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.setting-note {
+  grid-column: 1;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--ink-soft);
+  max-width: 44ch;
+}
+
+.switch {
+  grid-row: 1;
+  grid-column: 2;
+  border: 1px solid var(--rule);
+  background: var(--raised);
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 3px;
+  min-width: 54px;
+  cursor: default;
+}
+
+.switch[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--flushed) 16%, var(--paper));
+  border-color: color-mix(in srgb, var(--flushed) 45%, var(--rule));
+  color: var(--flushed);
+}
+
+.switch:hover {
+  border-color: var(--ink-faint);
+}
+
+/* nested provider choice, only rendered when AI is on */
+.sub {
+  grid-column: 1 / -1;
+  margin-top: 12px;
+  padding: 12px 14px;
+  background: var(--raised);
+  border-radius: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.seg {
+  display: flex;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  overflow: hidden;
+  width: fit-content;
+}
+
+.seg button {
+  border: 0;
+  border-right: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  padding: 5px 12px;
+  cursor: default;
+}
+
+.seg button:last-child {
+  border-right: 0;
+}
+
+.seg button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--flushed) 16%, var(--paper));
+  color: var(--flushed);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field label {
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.field input {
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: 12px;
+  padding: 5px 8px;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.field input:focus {
+  border-color: var(--flushed);
+}
+
+.sub-note {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
+.sheet-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 0 4px;
+  border-top: 1px solid var(--rule);
+  margin-top: 4px;
+}
+
+.path {
+  flex: 1;
+  font-family: var(--font-text);
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* ---------- assistant panel ---------- */
+
+.workarea {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.ai {
+  flex: none;
+  width: min(380px, 42vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--raised);
+  border-left: 1px solid var(--rule);
+  min-height: 0;
+}
+
+.ai-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px 5px 10px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.ai-model {
+  flex: 1;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  padding: 3px 6px;
+  outline: none;
+}
+
+.ai-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.msg {
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.msg-who {
+  display: block;
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  margin-bottom: 3px;
+}
+
+.msg.user {
+  color: var(--ink-soft);
+}
+
+.msg.assistant {
+  color: var(--ink);
+}
+
+.msg.system {
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  border-left: 2px solid var(--rule);
+  padding-left: 9px;
+}
+
+.msg.error {
+  color: var(--danger);
+  font-size: 11.5px;
+}
+
+/* an applied edit is amber: it is a change to your text, same as an unflushed write */
+.msg.edit {
+  border-left: 2px solid var(--pending);
+  padding-left: 9px;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+.ai-foot {
+  border-top: 1px solid var(--rule);
+  padding: 8px 10px 6px;
+}
+
+.ai-foot textarea {
+  width: 100%;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 6px 8px;
+  resize: none;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.ai-foot textarea:focus {
+  border-color: var(--flushed);
+}
+
+.ai-hint {
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.06em;
+  color: var(--ink-faint);
+  padding: 5px 1px 0;
+  min-height: 15px;
+}
+
+body.zen .ai {
+  display: none;
+}
+
+/* ---------- command palette ---------- */
+
+.palette-backdrop {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--sunk) 45%, transparent);
+}
+
+.palette {
+  position: fixed;
+  top: 12vh;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, calc(100% - 48px));
+  max-height: 62vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  box-shadow: 0 22px 60px color-mix(in srgb, var(--sunk) 55%, transparent);
+  overflow: hidden;
+}
+
+.palette input {
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: 13px;
+  padding: 12px 14px;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.palette input::placeholder {
+  color: var(--ink-faint);
+}
+
+.palette-list {
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.cmd {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 6px 14px;
+  text-align: left;
+  cursor: default;
+  font-family: var(--font-ui);
+}
+
+.cmd-title {
+  flex: 1;
+  font-size: 12.5px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmd-keys {
+  font-family: var(--font-text);
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+.cmd[aria-selected="true"] {
+  background: color-mix(in srgb, var(--flushed) 14%, transparent);
+}
+
+.cmd[aria-selected="true"] .cmd-title {
+  color: var(--ink);
+}
+
+.palette-empty {
+  padding: 10px 14px 12px;
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+
+/* ---------- zen ---------- */
+
+body.zen .strip,
+body.zen .status {
+  display: none;
+}
+
+body.zen .canvas {
+  padding-top: 6vh;
+}
+
+/* ---------- quality floor ---------- */
+
+:focus-visible {
+  outline: 2px solid var(--flushed);
+  outline-offset: -2px;
+}
+
+#editor:focus-visible {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

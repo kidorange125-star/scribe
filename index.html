@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Scribe</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <nav class="menubar" id="menubar" aria-label="Menu"></nav>
+        <div class="strip-gap"></div>
+        <span class="topstate" id="topstate"></span>
+      </header>
+      <div class="menu-pop" id="menu-pop" hidden></div>
+
+      <header class="strip">
+        <div class="tabs" id="tabs"></div>
+        <button class="glyph" id="btn-new" title="New note — Ctrl+N" aria-label="New note">+</button>
+        <div class="strip-gap"></div>
+        <button class="chip" id="btn-find" title="Find — Ctrl+F">find</button>
+        <button class="chip" id="btn-settings" title="Settings — Ctrl+,">settings</button>
+      </header>
+
+      <div class="findbar" id="findbar" hidden>
+        <input
+          type="text"
+          id="find-input"
+          placeholder="Find in all open notes"
+          spellcheck="false"
+          autocorrect="off"
+          autocapitalize="off"
+          autocomplete="off"
+        />
+        <span class="find-count" id="find-count"></span>
+        <button class="chip" id="find-close" aria-label="Close find">esc</button>
+      </div>
+      <div class="find-results" id="find-results" hidden></div>
+
+      <section class="library" id="library" hidden aria-label="Library">
+        <div class="lib-head">
+          <div>
+            <h1 class="lib-title">Notes</h1>
+            <p class="lib-sub" id="lib-sub"></p>
+          </div>
+          <div class="lib-actions">
+            <button class="topbtn" id="lib-new">New note</button>
+            <button class="topbtn" id="lib-new-cloud">New cloud note</button>
+            <button class="chip" id="lib-close">esc</button>
+          </div>
+        </div>
+        <div class="lib-body" id="lib-body"></div>
+      </section>
+
+      <div class="workarea">
+      <main class="canvas">
+        <div class="gutter" id="gutter" aria-hidden="true"><div class="gutter-inner" id="gutter-inner"></div></div>
+        <textarea
+          id="editor"
+          spellcheck="false"
+          autocorrect="off"
+          autocapitalize="off"
+          autocomplete="off"
+          wrap="off"
+          aria-label="Note text"
+          placeholder="Ctrl+K for commands"
+        ></textarea>
+      </main>
+
+      <aside class="ai" id="ai" hidden aria-label="Assistant">
+        <div class="ai-head">
+          <select id="ai-model" class="ai-model" aria-label="Model"></select>
+          <button class="chip" id="ai-close" aria-label="Close assistant">esc</button>
+        </div>
+        <div class="ai-log" id="ai-log"></div>
+        <div class="ai-foot">
+          <textarea
+            id="ai-input"
+            rows="2"
+            placeholder="Ask about this note"
+            spellcheck="false"
+            autocorrect="off"
+            autocapitalize="off"
+          ></textarea>
+          <div class="ai-hint" id="ai-hint"></div>
+        </div>
+      </aside>
+      </div>
+
+      <div class="consent" id="consent" hidden>
+        <span class="consent-text" id="consent-text"></span>
+        <span class="consent-keys">
+          <kbd>Enter</kbd> <span id="consent-accept">turn on</span>
+          <span class="consent-sep">·</span>
+          <kbd>Esc</kbd> no, and don't ask again
+        </span>
+      </div>
+
+      <footer class="status">
+        <span class="stat" id="stat-caret">Ln 1, Col 1</span>
+        <button class="stat stat-btn" id="stat-encoding" title="Encoding this note is written back as">UTF-8</button>
+        <button class="stat stat-btn" id="stat-eol" title="Line endings this note is written back with">LF</button>
+        <button class="stat stat-btn" id="stat-wrap" title="Toggle soft wrap — Alt+Z">no wrap</button>
+        <div class="status-gap"></div>
+        <button class="cloud" id="cloud" hidden title="Sync">
+          <svg viewBox="0 0 24 16" width="17" height="12" aria-hidden="true">
+            <path
+              d="M6.2 15C3.3 15 1 12.8 1 10.1c0-2.4 1.8-4.4 4.2-4.8C6 2.7 8.6.8 11.6.8c3.5 0 6.4 2.6 6.7 6 2.1.3 3.7 2 3.7 4.1 0 2.3-1.9 4.1-4.3 4.1H6.2z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span class="cloud-label" id="cloud-label"></span>
+        </button>
+        <button class="badge" id="badge" hidden title="Account"></button>
+        <div
+          class="durability"
+          id="durability"
+          title="Journal activity. Amber marks are written to the journal; blue marks are flushed to disk."
+        >
+          <div class="ticks" id="ticks"></div>
+          <span class="stat" id="stat-durability">journal empty</span>
+        </div>
+      </footer>
+    </div>
+
+    <div class="palette-backdrop" id="palette-backdrop" hidden></div>
+    <div class="palette" id="palette" hidden role="dialog" aria-label="Commands">
+      <input
+        type="text"
+        id="palette-input"
+        placeholder="Type a command, or a line number to jump to it"
+        spellcheck="false"
+        autocorrect="off"
+        autocapitalize="off"
+        autocomplete="off"
+      />
+      <div class="palette-list" id="palette-list" role="listbox"></div>
+    </div>
+
+    <div class="sheet-backdrop" id="sheet-backdrop" hidden></div>
+    <section class="sheet" id="sheet" hidden aria-label="Settings">
+      <h1 class="sheet-title">Settings</h1>
+      <p class="sheet-lede">
+        Everything here is off until you turn it on. Scribe doesn't ask on first run, and it doesn't
+        ask again later.
+      </p>
+      <div class="rows" id="setting-rows"></div>
+      <div class="sheet-foot">
+        <span id="storage-path" class="path"></span>
+        <button class="chip" id="sheet-close">close</button>
+      </div>
+    </section>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

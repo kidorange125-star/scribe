@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Scribe - a notepad that never loses your text"
 authors = ["Noah"]
 edition = "2021"
+# the app itself; scribe-mcp is a second, separate binary
+default-run = "scribe"
 
 [lib]
 name = "scribe_lib"
@@ -23,7 +25,17 @@ chardetng = "0.1"
 aws-sdk-s3 = "1"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 keyring = { version = "3", features = ["windows-native"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "charset", "http2"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "charset", "http2", "blocking", "json"] }
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+zeroize = "1"
+
+[[bin]]
+name = "scribe-mcp"
+path = "src/bin/mcp.rs"
 
 [profile.release]
 opt-level = 3

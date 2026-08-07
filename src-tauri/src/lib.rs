@@ -1,7 +1,10 @@
 mod byo;
+pub mod crypto;
 mod journal;
 mod settings;
 mod textio;
+
+use crypto::{Key, Tier};
 
 use journal::{Ack, Journal, Splice};
 use serde::Serialize;
@@ -17,6 +20,28 @@ struct AppState {
     dir: PathBuf,
     journal_dir: PathBuf,
     journals: Mutex<HashMap<String, Journal>>,
+    /// Protected-tier master key, from the Credential Manager.
+    machine_key: Key,
+    /// Secure-tier master key. Present only while the vault is unlocked, and
+    /// deliberately unreachable from anything outside this process.
+    vault_key: Mutex<Option<Key>>,
+}
+
+impl AppState {
+    /// The key a note's journal should be sealed with, or None for plain notes.
+    fn key_for(&self, tier: Tier, id: &str) -> Result<Option<Key>, String> {
+        Ok(match tier {
+            Tier::Plain => None,
+            Tier::Protected => Some(crypto::note_key(&self.machine_key, id)),
+            Tier::Secure => {
+                let guard = self.vault_key.lock().map_err(err)?;
+                match guard.as_ref() {
+                    Some(master) => Some(crypto::note_key(master, id)),
+                    None => return Err("locked".into()),
+                }
+            }
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -27,10 +52,71 @@ struct Boot {
     recovered: HashMap<String, String>,
     storage_dir: String,
     first_run: bool,
+    /// Notes whose contents exist but cannot be read yet because the vault is locked.
+    sealed: Vec<String>,
+    vault_exists: bool,
+    vault_unlocked: bool,
+}
+
+/* ------------------------------------------------------------------ tiers */
+
+fn tiers_path(dir: &PathBuf) -> PathBuf {
+    dir.join("tiers.json")
+}
+
+fn read_tiers(dir: &PathBuf) -> HashMap<String, String> {
+    std::fs::read_to_string(tiers_path(dir))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn tier_of(dir: &PathBuf, id: &str) -> Tier {
+    Tier::from_str(read_tiers(dir).get(id).map(String::as_str).unwrap_or("plain"))
+}
+
+/// Records which tier a note belongs to so recovery at startup knows which key to
+/// reach for. The tier itself is not a secret; the contents are.
+#[tauri::command]
+fn note_set_tier(state: State<AppState>, id: String, tier: String) -> Result<(), String> {
+    let mut map = read_tiers(&state.dir);
+    if tier == "plain" {
+        map.remove(&id);
+    } else {
+        map.insert(id.clone(), tier);
+    }
+    // a re-tiered note must not keep writing through a handle holding the old key
+    if let Ok(mut journals) = state.journals.lock() {
+        journals.remove(&id);
+    }
+    std::fs::write(
+        tiers_path(&state.dir),
+        serde_json::to_string_pretty(&map).unwrap_or_else(|_| "{}".into()),
+    )
+    .map_err(err)
 }
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+/* --------------------------------------------- shared with the MCP binary */
+
+/// Replay a note from its journal. Re-exported so the agent-notes server reads
+/// notes through exactly the same code the app does.
+pub fn recover_note(journal_dir: &std::path::Path, id: &str, key: Option<Key>) -> String {
+    journal::recover(journal_dir, id, key)
+}
+
+/// Replace a note's contents wholesale, as a fresh snapshot.
+pub fn write_note(
+    journal_dir: &std::path::Path,
+    id: &str,
+    text: &str,
+    key: Option<Key>,
+) -> Result<(), String> {
+    let mut j = Journal::open(journal_dir, id, key).map_err(err)?;
+    j.snapshot(text).map_err(err)
 }
 
 #[tauri::command]
@@ -39,8 +125,18 @@ fn boot(state: State<AppState>) -> Result<Boot, String> {
     let session = settings::load_session(&state.dir);
 
     let mut recovered = HashMap::new();
+    let mut sealed = Vec::new();
+    let unlocked = state.vault_key.lock().map_err(err)?.is_some();
+
     for id in journal::known_ids(&state.journal_dir) {
-        recovered.insert(id.clone(), journal::recover(&state.journal_dir, &id));
+        let tier = tier_of(&state.dir, &id);
+        match state.key_for(tier, &id) {
+            Ok(key) => {
+                recovered.insert(id.clone(), journal::recover(&state.journal_dir, &id, key));
+            }
+            // secure tier with the vault locked: the note exists, we just can't read it
+            Err(_) => sealed.push(id.clone()),
+        }
     }
 
     Ok(Boot {
@@ -49,7 +145,76 @@ fn boot(state: State<AppState>) -> Result<Boot, String> {
         recovered,
         storage_dir: state.dir.to_string_lossy().to_string(),
         first_run,
+        sealed,
+        vault_exists: crypto::vault_exists(&state.dir),
+        vault_unlocked: unlocked,
     })
+}
+
+/* ------------------------------------------------------------------ vault */
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultState {
+    exists: bool,
+    unlocked: bool,
+}
+
+#[tauri::command]
+fn vault_status(state: State<AppState>) -> Result<VaultState, String> {
+    Ok(VaultState {
+        exists: crypto::vault_exists(&state.dir),
+        unlocked: state.vault_key.lock().map_err(err)?.is_some(),
+    })
+}
+
+/// Returns the recovery code exactly once. It is never stored in a readable form
+/// and cannot be shown again.
+#[tauri::command]
+fn vault_create(state: State<AppState>, passphrase: String) -> Result<String, String> {
+    let code = crypto::create_vault(&state.dir, &passphrase)?;
+    let key = crypto::unlock_vault(&state.dir, &passphrase)?;
+    *state.vault_key.lock().map_err(err)? = Some(key);
+    Ok(code)
+}
+
+#[tauri::command]
+fn vault_unlock(state: State<AppState>, passphrase: String) -> Result<(), String> {
+    let key = crypto::unlock_vault(&state.dir, &passphrase)?;
+    *state.vault_key.lock().map_err(err)? = Some(key);
+    Ok(())
+}
+
+#[tauri::command]
+fn vault_unlock_with_code(state: State<AppState>, code: String) -> Result<(), String> {
+    let key = crypto::unlock_with_recovery(&state.dir, &code)?;
+    *state.vault_key.lock().map_err(err)? = Some(key);
+    Ok(())
+}
+
+/// The panic key. Drops the master key and every open secure journal handle, so
+/// nothing in this process can decrypt anything until the passphrase is typed again.
+#[tauri::command]
+fn vault_lock(state: State<AppState>) -> Result<(), String> {
+    {
+        let mut guard = state.vault_key.lock().map_err(err)?;
+        if let Some(mut k) = guard.take() {
+            use zeroize::Zeroize;
+            k.zeroize();
+        }
+    }
+    let tiers = read_tiers(&state.dir);
+    let mut journals = state.journals.lock().map_err(err)?;
+    journals.retain(|id, _| Tier::from_str(tiers.get(id).map(String::as_str).unwrap_or("plain")) != Tier::Secure);
+    Ok(())
+}
+
+/// Reads a secure or protected note's text on demand, for unsealing in the UI.
+#[tauri::command]
+fn note_read(state: State<AppState>, id: String) -> Result<String, String> {
+    let tier = tier_of(&state.dir, &id);
+    let key = state.key_for(tier, &id)?;
+    Ok(journal::recover(&state.journal_dir, &id, key))
 }
 
 #[tauri::command]
@@ -59,12 +224,15 @@ fn journal_append(
     s: usize,
     d: usize,
     i: String,
+    tier: Option<String>,
 ) -> Result<Ack, String> {
+    let tier = Tier::from_str(tier.as_deref().unwrap_or("plain"));
+    let key = state.key_for(tier, &id)?;
     let mut map = state.journals.lock().map_err(err)?;
     let j = match map.get_mut(&id) {
         Some(j) => j,
         None => {
-            let j = Journal::open(&state.journal_dir, &id).map_err(err)?;
+            let j = Journal::open(&state.journal_dir, &id, key).map_err(err)?;
             map.entry(id.clone()).or_insert(j)
         }
     };
@@ -82,15 +250,22 @@ fn journal_needs_snapshot(state: State<AppState>, id: String) -> bool {
 }
 
 #[tauri::command]
-fn journal_snapshot(state: State<AppState>, id: String, text: String) -> Result<(), String> {
+fn journal_snapshot(
+    state: State<AppState>,
+    id: String,
+    text: String,
+    tier: Option<String>,
+) -> Result<(), String> {
+    let tier = Tier::from_str(tier.as_deref().unwrap_or("plain"));
+    let key = state.key_for(tier, &id)?;
     let mut map = state.journals.lock().map_err(err)?;
-    let j = match map.get_mut(&id) {
-        Some(j) => j,
-        None => {
-            let j = Journal::open(&state.journal_dir, &id).map_err(err)?;
-            map.entry(id.clone()).or_insert(j)
-        }
-    };
+    // The tier may have just changed, so drop any handle holding the old key.
+    if let Some(existing) = map.get(&id) {
+        let _ = existing;
+        map.remove(&id);
+    }
+    let j = Journal::open(&state.journal_dir, &id, key).map_err(err)?;
+    let j = map.entry(id.clone()).or_insert(j);
     j.snapshot(&text).map_err(err)
 }
 
@@ -223,10 +398,17 @@ pub fn run() {
 
             let (cfg, _) = settings::load_settings(&dir);
 
+            let machine_key = crypto::machine_key().unwrap_or_else(|e| {
+                eprintln!("scribe: no machine key ({e}); protected notes unavailable");
+                [0u8; 32]
+            });
+
             app.manage(AppState {
                 dir,
                 journal_dir,
                 journals: Mutex::new(HashMap::new()),
+                machine_key,
+                vault_key: Mutex::new(None),
             });
 
             // Global hotkey: summon a scratch buffer from whatever you were doing.
@@ -280,6 +462,13 @@ pub fn run() {
             default_eol,
             set_window_theme,
             http_json,
+            note_set_tier,
+            note_read,
+            vault_status,
+            vault_create,
+            vault_unlock,
+            vault_unlock_with_code,
+            vault_lock,
             ready,
             byo::byo_check,
             byo::byo_list,

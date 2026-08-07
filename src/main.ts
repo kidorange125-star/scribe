@@ -22,6 +22,8 @@ interface Settings {
   globalHotkey: string;
   fontSize: number;
   lineNumbers: boolean;
+  editorFont: string;
+  formatBar: boolean;
   theme: "system" | "light" | "dark";
   cloudUrl: string;
   cloudToken: string;
@@ -66,6 +68,9 @@ interface Boot {
   recovered: Record<string, string>;
   storageDir: string;
   firstRun: boolean;
+  sealed?: string[];
+  vaultExists?: boolean;
+  vaultUnlocked?: boolean;
 }
 
 interface Note {
@@ -89,7 +94,13 @@ interface Note {
   /** Lives in the cloud: the local journal is discarded on close, but only ever
    *  after a push has been confirmed. */
   cloudOnly: boolean;
+  /** "plain" | "protected" | "secure" */
+  tier: Tier;
+  /** Encrypted and the key isn't available yet, so the text is not in memory. */
+  sealed: boolean;
 }
+
+type Tier = "plain" | "protected" | "secure";
 
 interface SessionEntry {
   id: string;
@@ -105,6 +116,7 @@ interface SessionEntry {
   syncedAt?: number;
   syncedText?: string;
   cloudOnly?: boolean;
+  tier?: Tier;
 }
 
 /* ------------------------------------------------------------------ state */
@@ -289,20 +301,171 @@ let sinceSnapshotCheck = 0;
 
 function journal(note: Note, sp: { s: number; d: number; i: string }) {
   chain = chain
-    .then(() => invoke<Ack>("journal_append", { id: note.id, s: sp.s, d: sp.d, i: sp.i }))
+    .then(() =>
+      invoke<Ack>("journal_append", {
+        id: note.id,
+        s: sp.s,
+        d: sp.d,
+        i: sp.i,
+        tier: note.tier,
+      })
+    )
     .then(async (ack) => {
       noteAck(ack);
       if (++sinceSnapshotCheck >= 50) {
         sinceSnapshotCheck = 0;
         const needs = await invoke<boolean>("journal_needs_snapshot", { id: note.id });
-        if (needs) await invoke("journal_snapshot", { id: note.id, text: note.text });
+        if (needs)
+          await invoke("journal_snapshot", { id: note.id, text: note.text, tier: note.tier });
       }
     })
     .catch((e) => noteError(String(e)));
 }
 
 async function seed(note: Note) {
-  await invoke("journal_snapshot", { id: note.id, text: note.text });
+  await invoke("journal_snapshot", { id: note.id, text: note.text, tier: note.tier });
+}
+
+/* ------------------------------------------------------------------ vault */
+
+let vaultExists = false;
+let vaultUnlocked = false;
+
+/** A one-line password prompt in the consent bar — still no modal dialogs. */
+function promptSecret(label: string, accept = "unlock"): Promise<string | null> {
+  consentText.textContent = label;
+  consentAccept.textContent = accept;
+  const input = document.createElement("input");
+  input.type = "password";
+  input.spellcheck = false;
+  input.style.cssText =
+    "flex:1;border:0;border-bottom:1px solid var(--rule);background:transparent;" +
+    "color:var(--ink);font-family:var(--font-text);font-size:12px;outline:none;" +
+    "padding:2px 0;user-select:text;-webkit-user-select:text";
+  consentText.after(input);
+  consentEl.hidden = false;
+  input.focus();
+
+  return new Promise((resolve) => {
+    const done = (v: string | null) => {
+      input.remove();
+      consentEl.hidden = true;
+      editor.focus();
+      resolve(v);
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        done(input.value);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        done(null);
+      }
+    });
+  });
+}
+
+async function ensureVault(): Promise<boolean> {
+  if (vaultUnlocked) return true;
+
+  if (!vaultExists) {
+    const pass = await promptSecret(
+      "Choose a passphrase for the vault. There is no way to reset it — write the recovery code down.",
+      "create"
+    );
+    if (!pass) return false;
+    try {
+      const code = await invoke<string>("vault_create", { passphrase: pass });
+      vaultExists = true;
+      vaultUnlocked = true;
+      // shown once, never recoverable again, so it goes into a real note
+      await addNote({
+        title: "recovery code",
+        text:
+          `Scribe vault recovery code\n\n    ${code}\n\n` +
+          "This unlocks the vault if you forget the passphrase. It is shown once and\n" +
+          "is not stored anywhere in readable form. Write it down somewhere safe, then\n" +
+          "delete this note.\n",
+      });
+      flash("vault created - write the recovery code down");
+      return true;
+    } catch (e) {
+      flash(String(e));
+      return false;
+    }
+  }
+
+  const pass = await promptSecret("Passphrase to unlock the vault", "unlock");
+  if (!pass) return false;
+  try {
+    await invoke("vault_unlock", { passphrase: pass });
+    vaultUnlocked = true;
+    await unsealAll();
+    flash("vault unlocked");
+    return true;
+  } catch (e) {
+    flash(String(e));
+    return false;
+  }
+}
+
+async function unsealAll() {
+  for (const n of notes) {
+    if (!n.sealed) continue;
+    try {
+      n.text = await invoke<string>("note_read", { id: n.id });
+      n.sealed = false;
+    } catch {
+      /* still locked; leave it sealed */
+    }
+  }
+  renderTabs();
+  const a = active();
+  if (a && !a.sealed) editor.value = a.text;
+  renderStatus();
+}
+
+/** The panic key. Drops the key, empties every secure buffer from memory. */
+async function lockVault() {
+  await invoke("vault_lock").catch(() => {});
+  vaultUnlocked = false;
+  for (const n of notes) {
+    if (n.tier === "secure") {
+      n.text = "";
+      n.syncedText = "";
+      n.sealed = true;
+    }
+  }
+  const a = active();
+  if (a?.sealed) editor.value = "";
+  renderTabs();
+  renderStatus();
+  flash("vault locked");
+}
+
+async function setTier(n: Note, tier: Tier) {
+  if (tier === "secure" && !(await ensureVault())) return;
+  const text = n.text;
+  n.tier = tier;
+  await invoke("note_set_tier", { id: n.id, tier });
+  // rewrite the note under the new key, then drop the old plaintext journal
+  await invoke("journal_snapshot", { id: n.id, text, tier });
+  if (tier !== "plain") {
+    n.syncEnabled = false;
+    n.syncedText = "";
+  }
+  renderTabs();
+  renderStatus();
+  saveSessionSoon();
+  flash(
+    tier === "plain"
+      ? "plain again - stored as ordinary text"
+      : tier === "protected"
+        ? "protected - encrypted at rest, agents can read it"
+        : "secure - encrypted with your passphrase, never leaves this machine"
+  );
 }
 
 /* ------------------------------------------------------------------ tabs */
@@ -508,8 +671,12 @@ function saveSessionSoon() {
       syncId: n.syncId,
       syncEnabled: n.syncEnabled,
       syncedAt: n.syncedAt,
-      syncedText: n.syncedText,
+      // syncedText is a full plaintext copy of the note. For an encrypted note it
+      // must not be written here at all — encrypting the journal while leaving a
+      // copy in the session file would defeat the whole exercise.
+      syncedText: encrypted(n) ? "" : n.syncedText,
       cloudOnly: n.cloudOnly,
+      tier: n.tier,
     }));
     // The closed list is persisted too, so Ctrl+Shift+T still works after a restart
     // and a closed note's journal never becomes unreachable.
@@ -544,9 +711,13 @@ function makeNote(partial: Partial<Note> = {}): Note {
     syncedAt: 0,
     syncedText: "",
     cloudOnly: false,
+    tier: "plain",
+    sealed: false,
     ...partial,
   };
 }
+
+const encrypted = (n: Note) => n.tier !== "plain";
 
 function stash(n: Note) {
   n.caret = editor.selectionStart;
@@ -559,8 +730,14 @@ function selectNote(id: string) {
   activeId = id;
   const n = active();
   if (!n) return;
-  editor.value = n.text;
-  const caret = Math.min(n.caret, n.text.length);
+  // A sealed note shows nothing at all rather than an empty-looking editor you
+  // could type into and overwrite.
+  editor.readOnly = n.sealed;
+  editor.value = n.sealed ? "" : n.text;
+  editor.placeholder = n.sealed
+    ? "Locked. Ctrl+Shift+U unlocks the vault."
+    : "Ctrl+K for commands";
+  const caret = Math.min(n.caret, editor.value.length);
   editor.selectionStart = editor.selectionEnd = caret;
   editor.scrollTop = n.scrollTop;
   renderTabs();
@@ -686,6 +863,8 @@ async function reopenClosed() {
     syncedAt: entry.syncedAt ?? 0,
     syncedText: entry.syncedText ?? "",
     cloudOnly: entry.cloudOnly ?? false,
+    tier: entry.tier ?? "plain",
+    sealed: false,
   };
   notes.push(n);
   selectNote(n.id);
@@ -1003,6 +1182,11 @@ async function aiSend() {
   if (!prompt) return;
   const note = active();
   if (!note) return;
+
+  if (note.tier === "secure") {
+    aiSay("", "This note is in the vault. Its contents are never sent to a model.", "error");
+    return;
+  }
 
   aiInput.value = "";
   aiSay("you", prompt, "user");
@@ -1606,6 +1790,9 @@ async function syncNow(manual = false) {
 
     // --- reconcile every local note ---
     for (const n of [...notes]) {
+      // Secure notes never leave the machine. This is enforced here rather than
+      // relying on syncEnabled having been set correctly somewhere else.
+      if (n.tier === "secure" || n.sealed) continue;
       if (!n.syncEnabled) continue;
       const r = remote.get(n.syncId);
 
@@ -1977,6 +2164,161 @@ async function newCloudNote() {
   flash("cloud note - the local copy goes when you close it");
 }
 
+/* ------------------------------------------------------------- format bar */
+
+/**
+ * Formatting is Markdown, deliberately. Notes stay ordinary .txt that any editor
+ * can open, the journal keeps working on plain text, and encoding and line endings
+ * are unaffected. Font and size are *display* settings — how you see the text, not
+ * something written into the file. Per-character colour would mean giving up plain
+ * text, which is the one thing this app will not trade.
+ */
+const FONTS: [string, string][] = [
+  ["Cascadia Mono", '"Cascadia Mono", Consolas, ui-monospace, monospace'],
+  ["Consolas", 'Consolas, ui-monospace, monospace'],
+  ["Segoe UI", '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif'],
+  ["Georgia", 'Georgia, "Times New Roman", serif'],
+  ["System", "system-ui, sans-serif"],
+];
+
+/** Wraps the selection, or drops the markers in and puts the caret between them. */
+function wrapSelection(before: string, after = before) {
+  const n = active();
+  if (!n || n.sealed) return;
+  const s = editor.selectionStart;
+  const e = editor.selectionEnd;
+  const sel = editor.value.slice(s, e);
+  applyExternalEdit(s, e, `${before}${sel}${after}`);
+  if (sel.length === 0) {
+    const at = s + before.length;
+    editor.setSelectionRange(at, at);
+  }
+}
+
+/** Applies a prefix to every line the selection touches, toggling it off if present. */
+function prefixLines(prefix: string, numbered = false) {
+  const n = active();
+  if (!n || n.sealed) return;
+  const v = editor.value;
+  const start = v.lastIndexOf("\n", editor.selectionStart - 1) + 1;
+  let end = v.indexOf("\n", editor.selectionEnd);
+  if (end === -1) end = v.length;
+
+  const lines = v.slice(start, end).split("\n");
+  const allHave = lines.every((l) => l.startsWith(prefix) || (numbered && /^\d+\. /.test(l)));
+  const next = lines
+    .map((l, i) => {
+      if (allHave) return l.replace(numbered ? /^\d+\. / : new RegExp(`^${escapeRe(prefix)}`), "");
+      return numbered ? `${i + 1}. ${l}` : `${prefix}${l}`;
+    })
+    .join("\n");
+
+  applyExternalEdit(start, end, next);
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const MARKS: [string, string, string, () => void][] = [
+  ["B", "b", "Bold — **text**", () => wrapSelection("**")],
+  ["I", "i", "Italic — *text*", () => wrapSelection("*")],
+  ["S", "s", "Strikethrough — ~~text~~", () => wrapSelection("~~")],
+  ["<>", "code", "Inline code — `text`", () => wrapSelection("`")],
+  ["🔗", "", "Link — [text](url)", () => wrapSelection("[", "](url)")],
+];
+
+const BLOCKS: [string, string, () => void][] = [
+  ["H1", "Heading 1", () => prefixLines("# ")],
+  ["H2", "Heading 2", () => prefixLines("## ")],
+  ["•", "Bullet list", () => prefixLines("- ")],
+  ["1.", "Numbered list", () => prefixLines("", true)],
+  ["☐", "Checklist", () => prefixLines("- [ ] ")],
+  ["❝", "Quote", () => prefixLines("> ")],
+  ["—", "Divider", () => wrapSelection("\n---\n", "")],
+];
+
+function buildFormatBar() {
+  const marks = $<HTMLDivElement>("fmt-marks");
+  marks.replaceChildren(
+    ...MARKS.map(([label, cls, title, run]) => {
+      const b = document.createElement("button");
+      b.className = `fmt-btn ${cls}`;
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener("click", () => {
+        run();
+        editor.focus();
+      });
+      return b;
+    })
+  );
+
+  const blocks = $<HTMLDivElement>("fmt-blocks");
+  blocks.replaceChildren(
+    ...BLOCKS.map(([label, title, run]) => {
+      const b = document.createElement("button");
+      b.className = "fmt-btn";
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener("click", () => {
+        run();
+        editor.focus();
+      });
+      return b;
+    })
+  );
+
+  const font = $<HTMLSelectElement>("fmt-font");
+  font.replaceChildren(
+    ...FONTS.map(([name, stack]) => {
+      const o = document.createElement("option");
+      o.value = stack;
+      o.textContent = name;
+      o.selected = settings.editorFont === stack;
+      return o;
+    })
+  );
+  font.addEventListener("change", async () => {
+    settings.editorFont = font.value;
+    applyEditorFont();
+    await persistSettings();
+  });
+
+  const size = $<HTMLSelectElement>("fmt-size");
+  size.replaceChildren(
+    ...[11, 12, 13, 14, 16, 18, 20, 24].map((n) => {
+      const o = document.createElement("option");
+      o.value = String(n);
+      o.textContent = `${n}px`;
+      o.selected = settings.fontSize === n;
+      return o;
+    })
+  );
+  size.addEventListener("change", async () => {
+    settings.fontSize = Number(size.value);
+    applyFontSize();
+    await persistSettings();
+  });
+}
+
+function applyEditorFont() {
+  document.documentElement.style.setProperty(
+    "--font-text",
+    settings.editorFont || FONTS[0][1]
+  );
+  lineHeightCache = 0;
+  renderGutter();
+}
+
+const formatBarOpen = () => !$<HTMLElement>("formatbar").hidden;
+
+async function toggleFormatBar(on = !formatBarOpen()) {
+  $<HTMLElement>("formatbar").hidden = !on;
+  settings.formatBar = on;
+  if (on) buildFormatBar();
+  await persistSettings();
+  editor.focus();
+}
+
 /* ---------------------------------------------------------------- menubar */
 
 interface MenuItem {
@@ -2048,6 +2390,12 @@ const MENUS: { name: string; items: () => MenuItem[] }[] = [
     items: () => {
       const n = active();
       return [
+        {
+          label: "Format bar",
+          keys: "Ctrl+Shift+F",
+          checked: formatBarOpen(),
+          run: () => void toggleFormatBar(),
+        },
         { label: "Soft wrap", keys: "Alt+Z", checked: settings.wrap, run: () => void toggleWrap() },
         SEP,
         { label: "Bigger text", keys: "Ctrl+=", run: () => void nudgeFontSize(1) },
@@ -2143,6 +2491,35 @@ const MENUS: { name: string; items: () => MenuItem[] }[] = [
         {
           label: signedIn ? `Account: ${settings.cloudEmail}` : "Sign in...",
           run: () => void refreshAccount().then(() => openSheet()),
+        },
+      ];
+    },
+  },
+  {
+    name: "Security",
+    items: () => {
+      const n = active();
+      return [
+        {
+          label: "Plain text",
+          checked: n?.tier === "plain",
+          run: () => n && void setTier(n, "plain"),
+        },
+        {
+          label: "Protected — encrypted, agents can read",
+          checked: n?.tier === "protected",
+          run: () => n && void setTier(n, "protected"),
+        },
+        {
+          label: "Secure — passphrase, never leaves this machine",
+          checked: n?.tier === "secure",
+          run: () => n && void setTier(n, "secure"),
+        },
+        SEP,
+        {
+          label: vaultUnlocked ? "Lock the vault now" : "Unlock the vault",
+          keys: vaultUnlocked ? "Ctrl+Shift+L" : "Ctrl+Shift+U",
+          run: () => (vaultUnlocked ? void lockVault() : void ensureVault()),
         },
       ];
     },
@@ -2679,8 +3056,12 @@ async function main() {
   const b = await invoke<Boot>("boot");
   settings = b.settings;
   storageDir = b.storageDir;
+  vaultExists = Boolean(b.vaultExists);
+  vaultUnlocked = Boolean(b.vaultUnlocked);
   applyTheme();
+  applyEditorFont();
   applyFontSize();
+  if (settings.formatBar) void toggleFormatBar(true);
   defaultEol = await invoke<string>("default_eol");
 
   let restored = false;
@@ -2701,6 +3082,8 @@ async function main() {
           syncedAt: e.syncedAt ?? 0,
           syncedText: e.syncedText ?? "",
           cloudOnly: e.cloudOnly ?? false,
+          tier: e.tier ?? "plain",
+          sealed: (b.sealed ?? []).includes(e.id),
           text: b.recovered[e.id] ?? "",
           // After a crash we cannot prove a file-backed note still matches its file,
           // so it starts marked as edited rather than pretending to be clean.
@@ -2821,6 +3204,7 @@ function wireEvents() {
     if (openMenu !== -1) closeMenu();
   });
   $<HTMLButtonElement>("lib-close").addEventListener("click", closeLibrary);
+  $<HTMLButtonElement>("fmt-close").addEventListener("click", () => void toggleFormatBar(false));
   $<HTMLButtonElement>("lib-new").addEventListener("click", () => {
     void addNote().then(closeLibrary);
   });
@@ -2974,6 +3358,15 @@ function wireEvents() {
     } else if (ctrl && e.shiftKey && k === "z") {
       e.preventDefault();
       setZen(!zenOn());
+    } else if (ctrl && e.shiftKey && k === "f") {
+      e.preventDefault();
+      void toggleFormatBar();
+    } else if (ctrl && e.shiftKey && k === "l") {
+      e.preventDefault();
+      void lockVault();
+    } else if (ctrl && e.shiftKey && k === "u") {
+      e.preventDefault();
+      void ensureVault();
     } else if (ctrl && (e.key === "=" || e.key === "+")) {
       e.preventDefault();
       void nudgeFontSize(1);

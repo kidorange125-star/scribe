@@ -166,6 +166,91 @@ separate local note while the first device's version stayed intact.
 
 Empty, never-synced notes stay local until they contain something.
 
+## Three tiers of note
+
+| tier | stored as | key | who can read it |
+|---|---|---|---|
+| **plain** | ordinary `.txt` + plaintext journal | none | anything on the machine |
+| **protected** | encrypted at rest | machine key in the Windows Credential Manager | you, and agents via the MCP server |
+| **secure** | encrypted at rest | Argon2id from a passphrase you type, in memory only | you, while unlocked |
+
+Set it per note from the **Security** menu. Plain is the default and stays the
+default — plenty of people want a text editor and nothing more.
+
+**The journal is encrypted too.** That is the part most designs miss: Scribe writes
+every keystroke to a log, so encrypting only the saved file would leave a complete
+plaintext copy on disk. Each journal record is sealed individually with its own
+nonce, so append-only replay and crash recovery both still work — a record torn by a
+kill fails authentication instead of failing to parse, which ends replay at the same
+place it always did. `session.json` omits the text of encrypted notes entirely
+rather than storing a copy.
+
+Verified by test: with a key set, a canary string appears in **no file the journal
+writes**, recovery returns the exact text with the right key, and returns something
+else with the wrong one.
+
+Secure notes are excluded from sync and from the assistant by construction, not by a
+checkbox. `Ctrl+Shift+L` is the panic key: it drops the master key, empties every
+secure buffer from memory and re-seals the tabs. `Ctrl+Shift+U` unlocks again. A
+recovery code is generated once at vault creation — it is never stored in readable
+form and cannot be shown twice.
+
+## Agent notes (MCP server)
+
+`scribe-mcp.exe` is a second binary that speaks MCP over stdio. It opens no socket
+and listens on no port.
+
+```jsonc
+// claude_desktop_config.json / any MCP client
+{
+  "mcpServers": {
+    "scribe": {
+      "command": "C:\\Users\\you\\Projects\\Scribe\\src-tauri\\target\\release\\scribe-mcp.exe",
+      "env": { "SCRIBE_MCP_ALLOW_DIR": "C:\\Users\\you\\scribe-secrets" }
+    }
+  }
+}
+```
+
+| tool | does |
+|---|---|
+| `stash_secret` | store an API key, encrypted. **Write-only.** |
+| `move_secret` | write a stored secret into a file. Returns path and byte count. |
+| `save_note` / `read_note` / `search_notes` | fast lookup instead of searching the disk |
+| `scribe_list` / `scribe_read` / `scribe_write` | the notes in the desktop app |
+| `cloud_list` / `cloud_read` / `cloud_write` / `cloud_delete` | your synced notes |
+| `list_items` / `forget` | housekeeping |
+
+**There is no tool that returns a secret's value.** That is structural: no code path
+in that binary writes a secret into a tool result. `read_note` refuses if the name
+belongs to a secret. Verified — the canary value appears nowhere in a full session
+transcript exercising every tool.
+
+`move_secret` is confined to `SCRIBE_MCP_ALLOW_DIR` (default `~/scribe-secrets`).
+Without that, it would be an arbitrary-file-write primitive that a prompt-injected
+agent could aim at a shell profile or a startup folder. A destination outside the
+root is refused.
+
+**Secure-tier notes are invisible to it** by construction — that process has no path
+to the passphrase, so it cannot list or read them even if asked.
+
+Honest limit: protected notes are encrypted with a *machine* key. That defends a
+copied disk and other user accounts. It does not defend against code already running
+as you, which includes this server. Anything you would not hand an agent, put in the
+secure tier instead.
+
+## Formatting
+
+`Ctrl+Shift+F` shows a format bar; it is hidden by default and stays hidden until
+you ask for it. Bold, italic, strikethrough, inline code, links, headings, bullet
+and numbered lists, checklists, quotes and dividers — all as **Markdown**, so notes
+remain ordinary `.txt` that any editor can open, the journal keeps working on plain
+text, and encoding and line endings are untouched.
+
+Font family and size are in the same bar. Those are *display* settings — how the
+text looks on your screen, not something written into the file. Per-character colour
+would mean giving up plain text, which is the one thing this app will not trade.
+
 ## The assistant panel
 
 `Ctrl+J` opens a side panel that can see the note you're looking at. The model

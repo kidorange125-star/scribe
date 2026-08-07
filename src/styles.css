@@ -218,6 +218,92 @@ body.zen .topbar {
   display: none;
 }
 
+/* ---------- format bar ---------- */
+
+.formatbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px 0 10px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--rule);
+}
+
+.fmt-group {
+  display: flex;
+  gap: 2px;
+}
+
+.fmt-btn {
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 7px;
+  cursor: default;
+}
+
+.fmt-btn:hover {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink);
+}
+
+.fmt-btn.b {
+  font-weight: 700;
+}
+
+.fmt-btn.i {
+  font-style: italic;
+}
+
+.fmt-btn.s {
+  text-decoration: line-through;
+}
+
+.fmt-btn.code {
+  font-family: var(--font-text);
+}
+
+.fmt-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--rule);
+}
+
+.fmt-field {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-ui);
+  font-size: var(--label);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.fmt-field select {
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  padding: 3px 5px;
+  outline: none;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+body.zen .formatbar {
+  display: none;
+}
+
 /* ---------- library ---------- */
 
 /* the library replaces the editing surface rather than floating over it */

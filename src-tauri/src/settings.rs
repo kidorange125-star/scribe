@@ -34,6 +34,8 @@ pub struct Settings {
 
     pub font_size: u32,
     pub line_numbers: bool,
+    pub editor_font: String,
+    pub format_bar: bool,
     /// "system" | "light" | "dark"
     pub theme: String,
 
@@ -75,6 +77,8 @@ impl Default for Settings {
             global_hotkey: "Ctrl+Alt+Space".into(),
             font_size: 14,
             line_numbers: true,
+            editor_font: String::new(),
+            format_bar: false,
             theme: "system".into(),
             cloud_url: "https://scribe-cloud-indol.vercel.app".into(),
             cloud_token: String::new(),

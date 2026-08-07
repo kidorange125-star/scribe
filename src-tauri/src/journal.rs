@@ -47,6 +47,10 @@ pub struct Journal {
     since_sync: u32,
     since_snapshot: u32,
     last_sync: Instant,
+    /// When present, every record and every snapshot is sealed with it. Without
+    /// this the journal would be a plaintext copy of a note that is supposed to be
+    /// encrypted — the leak that makes most "secure note" features theatre.
+    key: Option<crate::crypto::Key>,
 }
 
 fn log_path(dir: &Path, id: &str) -> PathBuf {
@@ -58,7 +62,11 @@ fn snap_path(dir: &Path, id: &str) -> PathBuf {
 }
 
 impl Journal {
-    pub fn open(dir: &Path, id: &str) -> std::io::Result<Journal> {
+    pub fn open(
+        dir: &Path,
+        id: &str,
+        key: Option<crate::crypto::Key>,
+    ) -> std::io::Result<Journal> {
         fs::create_dir_all(dir)?;
         let file = OpenOptions::new()
             .create(true)
@@ -71,11 +79,20 @@ impl Journal {
             since_sync: 0,
             since_snapshot: 0,
             last_sync: Instant::now(),
-            })
+            key,
+        })
     }
 
     pub fn append(&mut self, sp: &Splice) -> std::io::Result<Ack> {
-        let mut line = serde_json::to_string(sp).unwrap_or_else(|_| "{\"s\":0,\"d\":0,\"i\":\"\"}".into());
+        let json =
+            serde_json::to_string(sp).unwrap_or_else(|_| "{\"s\":0,\"d\":0,\"i\":\"\"}".into());
+        let mut line = match &self.key {
+            // one nonce per record, so records stay independently replayable
+            Some(k) => crate::crypto::seal(k, json.as_bytes())
+                .map(|b| crate::crypto::hex_encode(&b))
+                .unwrap_or_default(),
+            None => json,
+        };
         line.push('\n');
         self.log.write_all(line.as_bytes())?;
         // Leave the BufWriter empty so the bytes are in the OS's hands, not ours.
@@ -108,9 +125,14 @@ impl Journal {
     pub fn snapshot(&mut self, text: &str) -> std::io::Result<()> {
         let snap = snap_path(&self.dir, &self.id);
         let tmp = snap.with_extension("snap-tmp");
+        let body: Vec<u8> = match &self.key {
+            Some(k) => crate::crypto::seal(k, text.as_bytes())
+                .map_err(|e| std::io::Error::other(e))?,
+            None => text.as_bytes().to_vec(),
+        };
         {
             let mut f = File::create(&tmp)?;
-            f.write_all(text.as_bytes())?;
+            f.write_all(&body)?;
             f.sync_all()?;
         }
         fs::rename(&tmp, &snap)?;
@@ -155,15 +177,35 @@ fn apply(units: &mut Vec<u16>, sp: &Splice) {
 
 /// Replay snapshot + log. A torn final record (killed mid-write) fails to parse and
 /// simply ends the replay — everything before it is still good.
-pub fn recover(dir: &Path, id: &str) -> String {
-    let base = fs::read_to_string(snap_path(dir, id)).unwrap_or_default();
+pub fn recover(dir: &Path, id: &str, key: Option<crate::crypto::Key>) -> String {
+    let base = match &key {
+        Some(k) => fs::read(snap_path(dir, id))
+            .ok()
+            .and_then(|b| crate::crypto::open(k, &b).ok())
+            .map(|b| String::from_utf8_lossy(&b).to_string())
+            .unwrap_or_default(),
+        None => fs::read_to_string(snap_path(dir, id)).unwrap_or_default(),
+    };
+
     let mut units: Vec<u16> = base.encode_utf16().collect();
     if let Ok(log) = fs::read_to_string(log_path(dir, id)) {
         for line in log.lines() {
             if line.is_empty() {
                 continue;
             }
-            match serde_json::from_str::<Splice>(line) {
+            // A record torn by a kill fails to decode or authenticate; either way
+            // replay stops there and everything before it is still good.
+            let json = match &key {
+                Some(k) => match crate::crypto::hex_decode(line)
+                    .ok()
+                    .and_then(|b| crate::crypto::open(k, &b).ok())
+                {
+                    Some(b) => String::from_utf8_lossy(&b).to_string(),
+                    None => break,
+                },
+                None => line.to_string(),
+            };
+            match serde_json::from_str::<Splice>(&json) {
                 Ok(sp) => apply(&mut units, &sp),
                 Err(_) => break,
             }
@@ -200,7 +242,7 @@ mod tests {
     #[test]
     fn replays_appends_in_order() {
         let d = scratch("order");
-        let mut j = Journal::open(&d, "b1").unwrap();
+        let mut j = Journal::open(&d, "b1", None).unwrap();
         for (i, ch) in "hello".chars().enumerate() {
             j.append(&Splice {
                 s: i,
@@ -210,34 +252,34 @@ mod tests {
             .unwrap();
         }
         j.sync().unwrap();
-        assert_eq!(recover(&d, "b1"), "hello");
+        assert_eq!(recover(&d, "b1", None), "hello");
     }
 
     #[test]
     fn replays_deletes_and_replacements() {
         let d = scratch("splice");
-        let mut j = Journal::open(&d, "b1").unwrap();
+        let mut j = Journal::open(&d, "b1", None).unwrap();
         j.append(&Splice { s: 0, d: 0, i: "abcdef".into() }).unwrap();
         j.append(&Splice { s: 1, d: 3, i: "X".into() }).unwrap();
         j.sync().unwrap();
-        assert_eq!(recover(&d, "b1"), "aXef");
+        assert_eq!(recover(&d, "b1", None), "aXef");
     }
 
     #[test]
     fn snapshot_then_more_edits() {
         let d = scratch("snap");
-        let mut j = Journal::open(&d, "b1").unwrap();
+        let mut j = Journal::open(&d, "b1", None).unwrap();
         j.append(&Splice { s: 0, d: 0, i: "base".into() }).unwrap();
         j.snapshot("base").unwrap();
         j.append(&Splice { s: 4, d: 0, i: "+more".into() }).unwrap();
         j.sync().unwrap();
-        assert_eq!(recover(&d, "b1"), "base+more");
+        assert_eq!(recover(&d, "b1", None), "base+more");
     }
 
     #[test]
     fn a_torn_final_record_does_not_lose_earlier_ones() {
         let d = scratch("torn");
-        let mut j = Journal::open(&d, "b1").unwrap();
+        let mut j = Journal::open(&d, "b1", None).unwrap();
         j.append(&Splice { s: 0, d: 0, i: "good".into() }).unwrap();
         j.sync().unwrap();
         drop(j);
@@ -245,17 +287,68 @@ mod tests {
         let mut f = OpenOptions::new().append(true).open(log_path(&d, "b1")).unwrap();
         f.write_all(b"{\"s\":4,\"d\":0,\"i\":\"ba").unwrap();
         f.sync_data().unwrap();
-        assert_eq!(recover(&d, "b1"), "good");
+        assert_eq!(recover(&d, "b1", None), "good");
+    }
+
+    /// The point of the whole exercise: with a key, the note's text must not exist
+    /// in readable form anywhere the journal writes — and recovery must still work.
+    #[test]
+    fn an_encrypted_journal_leaves_no_plaintext_on_disk() {
+        const CANARY: &str = "CANARY7788-must-never-appear";
+        let d = scratch("encrypted");
+        let key = Some([42u8; 32]);
+
+        let mut j = Journal::open(&d, "b1", key).unwrap();
+        j.append(&Splice { s: 0, d: 0, i: CANARY.into() }).unwrap();
+        j.snapshot(CANARY).unwrap();
+        j.append(&Splice {
+            s: CANARY.encode_utf16().count(),
+            d: 0,
+            i: " and more".into(),
+        })
+        .unwrap();
+        j.sync().unwrap();
+        drop(j);
+
+        for entry in fs::read_dir(&d).unwrap().flatten() {
+            let bytes = fs::read(entry.path()).unwrap();
+            let haystack = String::from_utf8_lossy(&bytes);
+            assert!(
+                !haystack.contains(CANARY),
+                "plaintext found in {:?}",
+                entry.file_name()
+            );
+        }
+
+        assert_eq!(recover(&d, "b1", key), format!("{CANARY} and more"));
+        // and the wrong key recovers nothing at all
+        assert_ne!(recover(&d, "b1", Some([9u8; 32])), format!("{CANARY} and more"));
+    }
+
+    #[test]
+    fn an_encrypted_journal_survives_a_torn_record() {
+        let d = scratch("encrypted-torn");
+        let key = Some([42u8; 32]);
+        let mut j = Journal::open(&d, "b1", key).unwrap();
+        j.append(&Splice { s: 0, d: 0, i: "good".into() }).unwrap();
+        j.sync().unwrap();
+        drop(j);
+
+        let mut f = OpenOptions::new().append(true).open(log_path(&d, "b1")).unwrap();
+        f.write_all(b"0112c5ed87d1f29bc9").unwrap(); // half a record
+        f.sync_data().unwrap();
+
+        assert_eq!(recover(&d, "b1", key), "good");
     }
 
     #[test]
     fn offsets_are_utf16_so_astral_chars_survive() {
         let d = scratch("astral");
-        let mut j = Journal::open(&d, "b1").unwrap();
+        let mut j = Journal::open(&d, "b1", None).unwrap();
         // "😀" is two UTF-16 code units
         j.append(&Splice { s: 0, d: 0, i: "😀ok".into() }).unwrap();
         j.append(&Splice { s: 2, d: 0, i: "-".into() }).unwrap();
         j.sync().unwrap();
-        assert_eq!(recover(&d, "b1"), "😀-ok");
+        assert_eq!(recover(&d, "b1", None), "😀-ok");
     }
 }

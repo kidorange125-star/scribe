@@ -715,7 +715,17 @@ const zenOn = () => document.body.classList.contains("zen");
 
 function renderStatus() {
   const n = active();
-  if (!n) return;
+  if (!n) {
+    // Nothing open: the status bar should not keep describing a note that is gone.
+    caretEl.textContent = "no note open";
+    encodingEl.textContent = "";
+    eolEl.textContent = "";
+    wrapEl.textContent = "";
+    $<HTMLButtonElement>("stat-tier").hidden = true;
+    gutter.hidden = true;
+    renderCloud();
+    return;
+  }
   encodingEl.textContent = n.encoding + (n.bom ? " BOM" : "");
   eolEl.textContent = n.eol;
   wrapEl.textContent = settings.wrap ? "wrap" : "no wrap";
@@ -831,7 +841,11 @@ function selectNote(id: string) {
   if (cur && cur.id !== id) stash(cur);
   activeId = id;
   const n = active();
-  if (!n) return;
+  if (!n) {
+    if (nothingOpen()) showNothingOpen();
+    return;
+  }
+  editor.readOnly = false;
   // A sealed note shows nothing at all rather than an empty-looking editor you
   // could type into and overwrite.
   editor.readOnly = n.sealed;
@@ -885,14 +899,33 @@ function removeNote(n: Note, discardJournal: boolean) {
   if (discardJournal) void invoke("journal_discard", { id: n.id }).catch(() => {});
   const wasActive = activeId === n.id;
   notes = notes.filter((x) => x.id !== n.id);
+
+  // Closing the last note leaves you with nothing open, rather than conjuring a
+  // replacement you did not ask for. The Library stands in for the empty editor.
   if (notes.length === 0) {
-    void addNote();
+    showNothingOpen();
+    saveSessionSoon();
     return;
   }
+
   if (wasActive) selectNote(notes[notes.length - 1].id);
   else renderTabs();
   saveSessionSoon();
 }
+
+/** The no-notes state: an inert editor and the Library, which cannot be dismissed
+ *  because there is nothing behind it to go back to. */
+function showNothingOpen() {
+  activeId = "";
+  editor.value = "";
+  editor.readOnly = true;
+  editor.placeholder = "";
+  renderTabs();
+  renderStatus();
+  void openLibrary();
+}
+
+const nothingOpen = () => notes.length === 0;
 
 function closeNote(id: string) {
   const n = notes.find((x) => x.id === id);
@@ -2249,9 +2282,16 @@ function renderLibrary() {
     ? `Signed in as ${settings.cloudEmail}. Notes here are on this machine; notes below that are only in the cloud open a temporary local copy.`
     : "Everything here is on this machine. An account adds a cloud list — entirely optional.";
 
-  const open = group("Open now");
+  const open = group(nothingOpen() ? "Nothing open" : "Open now");
   const openList = document.createElement("div");
   openList.className = "lib-list";
+  if (nothingOpen()) {
+    const p = document.createElement("div");
+    p.className = "lib-empty";
+    p.textContent =
+      "No notes open. Nothing is lost — anything you closed is below or in the cloud list. Start a new one whenever you like.";
+    open.appendChild(p);
+  }
   for (const n of notes) {
     openList.appendChild(
       libItem(
@@ -2307,7 +2347,58 @@ function renderLibrary() {
     }
   }
 
-  libBody.replaceChildren(open, cloud);
+  const parts = [open];
+
+  // Makes "nothing is lost" checkable rather than a claim: everything you closed
+  // is listed here and one click away.
+  const stillClosed = closedStack.filter((e) => !notes.some((n) => n.id === e.id));
+  if (stillClosed.length) {
+    const closed = group("Recently closed");
+    const list = document.createElement("div");
+    list.className = "lib-list";
+    for (const e of [...stillClosed].reverse().slice(0, 25)) {
+      list.appendChild(
+        libItem(e.title || "untitled", "on this machine", e.tier === "secure" ? "vault" : "", () =>
+          void reopenEntry(e)
+        )
+      );
+    }
+    closed.appendChild(list);
+    parts.push(closed);
+  }
+
+  parts.push(cloud);
+  libBody.replaceChildren(...parts);
+}
+
+/** Reopen one specific closed note, rather than whatever was closed last. */
+async function reopenEntry(entry: SessionEntry) {
+  const i = closedStack.findIndex((e) => e.id === entry.id);
+  if (i >= 0) closedStack.splice(i, 1);
+  if (entry.syncId) dismissed.delete(entry.syncId);
+
+  let text = "";
+  try {
+    text = await invoke<string>("note_read", { id: entry.id });
+  } catch {
+    /* sealed, or nothing on disk */
+  }
+  const n: Note = {
+    ...entry,
+    text,
+    savedText: entry.path ? text : "",
+    syncId: entry.syncId ?? crypto.randomUUID(),
+    syncEnabled: entry.syncEnabled ?? true,
+    syncedAt: entry.syncedAt ?? 0,
+    syncedText: entry.syncedText ?? "",
+    cloudOnly: entry.cloudOnly ?? false,
+    tier: entry.tier ?? "plain",
+    sealed: entry.tier === "secure" && !vaultUnlocked,
+  };
+  notes.push(n);
+  selectNote(n.id);
+  closeLibrary();
+  saveSessionSoon();
 }
 
 async function openLibrary() {
@@ -2328,6 +2419,8 @@ async function openLibrary() {
 }
 
 function closeLibrary() {
+  // With no notes there is nothing to reveal, so the Library stays put.
+  if (nothingOpen()) return;
   libraryEl.hidden = true;
   document.body.classList.remove("lib");
   editor.focus();
@@ -2854,7 +2947,7 @@ function buildMenubar() {
 
 function renderTop() {
   const count = notes.length;
-  const bits = [`${count} note${count === 1 ? "" : "s"}`];
+  const bits = [count === 0 ? "nothing open" : `${count} note${count === 1 ? "" : "s"}`];
   if (settings.cloudToken && settings.syncOn) bits.push("sync on");
   else if (settings.cloudToken) bits.push("sync off");
   else bits.push("local only");
@@ -3339,14 +3432,14 @@ async function main() {
     }
   }
 
-  if (!restored) {
-    const n = b.firstRun
-      ? makeNote({ title: "welcome", text: WELCOME, savedText: WELCOME })
-      : makeNote();
+  // A first run gets the welcome note. Otherwise an empty session stays empty —
+  // no note is invented on your behalf; the Library appears instead.
+  if (!restored && b.firstRun) {
+    const n = makeNote({ title: "welcome", text: WELCOME, savedText: WELCOME });
     notes.push(n);
     activeId = n.id;
     await seed(n);
-    if (b.firstRun) await persistSettings();
+    await persistSettings();
   }
 
   // Sync state is per account. Signing into a different one makes every "already
@@ -3370,8 +3463,6 @@ async function main() {
   renderDurability();
   wireEvents();
   renderTop();
-  // Nothing open and not a first run: the library is more use than an empty buffer.
-  if (!restored && !b.firstRun) void openLibrary();
   // Never blocks startup: the app is fully usable while this is in flight, or if it fails.
   // finally, not then: whether the account lookup succeeds has no bearing on whether
   // your notes should be uploaded, and a rejection here used to skip the sync silently.

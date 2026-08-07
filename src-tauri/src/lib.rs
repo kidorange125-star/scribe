@@ -319,6 +319,18 @@ fn save_file(
     .map_err(err)
 }
 
+/// Encrypted notes never go through `save_file`. This is the only way they reach
+/// the filesystem, and what lands there is a sealed blob, not text.
+#[tauri::command]
+fn export_encrypted(path: String, text: String, passphrase: String) -> Result<(), String> {
+    crypto::export_encrypted(std::path::Path::new(&path), &text, &passphrase)
+}
+
+#[tauri::command]
+fn import_encrypted(path: String, passphrase: String) -> Result<String, String> {
+    crypto::import_encrypted(std::path::Path::new(&path), &passphrase)
+}
+
 #[tauri::command]
 fn default_eol() -> String {
     textio::default_eol().to_string()
@@ -464,6 +476,8 @@ pub fn run() {
             http_json,
             note_set_tier,
             note_read,
+            export_encrypted,
+            import_encrypted,
             vault_status,
             vault_create,
             vault_unlock,

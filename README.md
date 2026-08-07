@@ -174,8 +174,26 @@ Empty, never-synced notes stay local until they contain something.
 | **protected** | encrypted at rest | machine key in the Windows Credential Manager | you, and agents via the MCP server |
 | **secure** | encrypted at rest | Argon2id from a passphrase you type, in memory only | you, while unlocked |
 
-Set it per note from the **Security** menu. Plain is the default and stays the
-default — plenty of people want a text editor and nothing more.
+Plain is the default and stays the default — plenty of people want a text editor and
+nothing more.
+
+**Encrypted notes are created encrypted; there is no "make this one secure".**
+Converting would be a lie. A note that has already synced has its plaintext sitting
+on the server, and one already saved as `.txt` has it sitting on disk; re-keying the
+journal afterwards retracts neither. So the Security menu offers **New secure note**
+and **New protected note**, plus **Move this note into a new secure note** — which
+copies the text into a fresh encrypted note, deletes the synced copy from the server,
+discards the original's journal, and tells you plainly if a plaintext `.txt` file is
+still lying around for you to delete.
+
+**Encrypted notes are never written as plain text.** `Ctrl+S` on one does not fall
+through to the ordinary save path; it redirects to **Export encrypted**, which writes
+a sealed `.scribe` file — magic header, Argon2id salt, XChaCha20-Poly1305 body. That
+file is keyed to a passphrase rather than to this machine, so a backup you can't
+restore elsewhere isn't the result. **Open encrypted…** reads one back.
+
+Verified by test: an exported file contains no plaintext, opens with the right
+passphrase, and refuses the wrong one.
 
 **The journal is encrypted too.** That is the part most designs miss: Scribe writes
 every keystroke to a log, so encrypting only the saved file would leave a complete

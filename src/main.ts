@@ -445,26 +445,68 @@ async function lockVault() {
   flash("vault locked");
 }
 
-async function setTier(n: Note, tier: Tier) {
+/**
+ * Encrypted notes are *created* encrypted. There is no "make this one secure"
+ * because converting is a lie: a note that has already been synced has its
+ * plaintext on the server, and a note already saved as .txt has it on disk. Neither
+ * is retracted by re-keying the journal afterwards.
+ */
+async function newEncryptedNote(tier: Exclude<Tier, "plain">) {
   if (tier === "secure" && !(await ensureVault())) return;
-  const text = n.text;
-  n.tier = tier;
+  const n = makeNote({ title: tier === "secure" ? "secure note" : "protected note", tier });
+  n.syncEnabled = false;
+  notes.push(n);
   await invoke("note_set_tier", { id: n.id, tier });
-  // rewrite the note under the new key, then drop the old plaintext journal
-  await invoke("journal_snapshot", { id: n.id, text, tier });
-  if (tier !== "plain") {
-    n.syncEnabled = false;
-    n.syncedText = "";
-  }
-  renderTabs();
-  renderStatus();
+  await seed(n);
+  selectNote(n.id);
   saveSessionSoon();
   flash(
-    tier === "plain"
-      ? "plain again - stored as ordinary text"
-      : tier === "protected"
-        ? "protected - encrypted at rest, agents can read it"
-        : "secure - encrypted with your passphrase, never leaves this machine"
+    tier === "secure"
+      ? "secure note - encrypted with your passphrase, never leaves this machine"
+      : "protected note - encrypted at rest, readable by agents"
+  );
+}
+
+/**
+ * Moves an existing note's text into a brand new encrypted one, then removes every
+ * copy of the original we are able to remove — the server copy, and the local
+ * journal. What we cannot remove is called out rather than glossed over.
+ */
+async function moveIntoEncrypted(n: Note, tier: Exclude<Tier, "plain">) {
+  if (n.sealed) return;
+  if (tier === "secure" && !(await ensureVault())) return;
+
+  const text = n.text;
+  const hadPlainFile = Boolean(n.path);
+  const wasSynced = n.syncedAt > 0;
+
+  const copy = makeNote({ title: `${titleFor(n)}`, tier, text });
+  copy.syncEnabled = false;
+  notes.push(copy);
+  await invoke("note_set_tier", { id: copy.id, tier });
+  await seed(copy);
+
+  // Remove the server's plaintext copy before touching anything local.
+  if (wasSynced && settings.cloudToken && !byoOn()) {
+    try {
+      await cloudCall(`/api/notes/${n.syncId}`, "DELETE");
+    } catch {
+      flash("could not delete the synced copy - remove it from the web app");
+    }
+  }
+
+  notes = notes.filter((x) => x.id !== n.id);
+  await invoke("journal_discard", { id: n.id }).catch(() => {});
+
+  selectNote(copy.id);
+  saveSessionSoon();
+
+  flash(
+    hadPlainFile
+      ? `moved into a ${tier} note - the old .txt file is still on disk, delete it yourself`
+      : wasSynced
+        ? `moved into a ${tier} note - the synced copy was deleted`
+        : `moved into a ${tier} note`
   );
 }
 
@@ -900,6 +942,15 @@ async function openFile() {
 async function saveNote(forcePicker = false) {
   const n = active();
   if (!n) return;
+
+  // The single most important guard in the app. Writing an encrypted note through
+  // the ordinary save path would put its plaintext on disk and undo everything.
+  if (encrypted(n)) {
+    flash("encrypted note - use Export encrypted, it will not be written as .txt");
+    await exportEncrypted();
+    return;
+  }
+
   let path = n.path;
   if (!path || forcePicker) {
     const picked = await saveDialog({
@@ -927,6 +978,52 @@ async function saveNote(forcePicker = false) {
     flash(`saved - ${n.encoding}${n.bom ? " BOM" : ""} - ${n.eol}`);
   } catch (e) {
     flash(`could not save: ${e}`);
+  }
+}
+
+/** Writes a sealed file that is useless without the passphrase, and portable. */
+async function exportEncrypted() {
+  const n = active();
+  if (!n || n.sealed) return;
+  const picked = await saveDialog({
+    defaultPath: `${titleFor(n)}.scribe`,
+    filters: [{ name: "Encrypted Scribe note", extensions: ["scribe"] }],
+  });
+  if (typeof picked !== "string") return;
+
+  const pass = await promptSecret("Passphrase for this file — it is the only way back in", "export");
+  if (!pass) return;
+  try {
+    await invoke("export_encrypted", { path: picked, text: n.text, passphrase: pass });
+    flash("exported, encrypted - the passphrase is not stored anywhere");
+  } catch (e) {
+    flash(String(e));
+  }
+}
+
+async function openEncrypted() {
+  const picked = await openDialog({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "Encrypted Scribe note", extensions: ["scribe"] }],
+  });
+  if (typeof picked !== "string") return;
+  const pass = await promptSecret("Passphrase for that file", "open");
+  if (!pass) return;
+  try {
+    const text = await invoke<string>("import_encrypted", { path: picked, passphrase: pass });
+    if (!(await ensureVault())) return;
+    const name = picked.split(/[\\/]/).pop() ?? "imported";
+    const n = makeNote({ title: name.replace(/\.scribe$/, ""), tier: "secure", text });
+    n.syncEnabled = false;
+    notes.push(n);
+    await invoke("note_set_tier", { id: n.id, tier: "secure" });
+    await seed(n);
+    selectNote(n.id);
+    saveSessionSoon();
+    flash("opened into a secure note");
+  } catch (e) {
+    flash(String(e));
   }
 }
 
@@ -1419,6 +1516,18 @@ function buildCommands(): Cmd[] {
       run: () => void openLibrary(),
     },
     { id: "new-cloud", title: "New cloud note", run: () => void newCloudNote() },
+    {
+      id: "new-secure",
+      title: "New secure note - passphrase, never leaves this machine",
+      run: () => void newEncryptedNote("secure"),
+    },
+    {
+      id: "new-protected",
+      title: "New protected note - encrypted at rest, agents can read it",
+      run: () => void newEncryptedNote("protected"),
+    },
+    { id: "export-enc", title: "Export encrypted...", run: () => void exportEncrypted() },
+    { id: "open-enc", title: "Open encrypted...", run: () => void openEncrypted() },
     { id: "open", title: "Open a file", keys: "Ctrl+O", run: () => void openFile() },
     { id: "save", title: "Save", keys: "Ctrl+S", run: () => void saveNote() },
     { id: "saveas", title: "Save as", keys: "Ctrl+Shift+S", run: () => void saveNote(true) },
@@ -2343,7 +2452,10 @@ const MENUS: { name: string; items: () => MenuItem[] }[] = [
     items: () => [
       { label: "New note", keys: "Ctrl+N", run: () => void addNote() },
       { label: "New cloud note", run: () => void newCloudNote() },
+      { label: "New secure note", run: () => void newEncryptedNote("secure") },
+      { label: "New protected note", run: () => void newEncryptedNote("protected") },
       { label: "Open file...", keys: "Ctrl+O", run: () => void openFile() },
+      { label: "Open encrypted...", run: () => void openEncrypted() },
       SEP,
       { label: "Save", keys: "Ctrl+S", run: () => void saveNote() },
       { label: "Save as...", keys: "Ctrl+Shift+S", run: () => void saveNote(true) },
@@ -2500,20 +2612,31 @@ const MENUS: { name: string; items: () => MenuItem[] }[] = [
     items: () => {
       const n = active();
       return [
+        { label: "New secure note", run: () => void newEncryptedNote("secure") },
+        { label: "New protected note", run: () => void newEncryptedNote("protected") },
+        SEP,
         {
-          label: "Plain text",
-          checked: n?.tier === "plain",
-          run: () => n && void setTier(n, "plain"),
+          label: "Move this note into a new secure note",
+          disabled: !n || n.tier === "secure" || n.sealed,
+          run: () => n && void moveIntoEncrypted(n, "secure"),
         },
         {
-          label: "Protected — encrypted, agents can read",
-          checked: n?.tier === "protected",
-          run: () => n && void setTier(n, "protected"),
+          label: "Move this note into a new protected note",
+          disabled: !n || n.tier !== "plain",
+          run: () => n && void moveIntoEncrypted(n, "protected"),
         },
+        SEP,
         {
-          label: "Secure — passphrase, never leaves this machine",
-          checked: n?.tier === "secure",
-          run: () => n && void setTier(n, "secure"),
+          label: "Export encrypted...",
+          disabled: !n || n.sealed,
+          run: () => void exportEncrypted(),
+        },
+        { label: "Open encrypted...", run: () => void openEncrypted() },
+        SEP,
+        {
+          label: `This note: ${n?.tier ?? "plain"}`,
+          disabled: true,
+          run: () => {},
         },
         SEP,
         {

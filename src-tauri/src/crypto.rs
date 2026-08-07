@@ -243,6 +243,57 @@ pub fn unlock_with_recovery(dir: &Path, code: &str) -> Result<Key, String> {
     Ok(k)
 }
 
+/* -------------------------------------------------- portable encrypted file */
+
+/// Magic so the format is recognisable and a wrong file fails loudly.
+const FILE_MAGIC: &[u8] = b"SCRIBE-ENC-1\n";
+
+/// Writes a note to a file that is useless without the passphrase.
+///
+/// Deliberately *not* keyed to this machine: an encrypted note you export should
+/// open on another computer if you know the passphrase, otherwise it is a backup
+/// that cannot be restored.
+pub fn export_encrypted(path: &Path, text: &str, passphrase: &str) -> Result<(), String> {
+    if passphrase.chars().count() < 8 {
+        return Err("Use a passphrase of at least 8 characters.".into());
+    }
+    let salt = random_salt();
+    let mut key = derive(passphrase, &salt)?;
+    let sealed = seal(&key, text.as_bytes());
+    key.zeroize();
+    let sealed = sealed?;
+
+    let mut out = Vec::new();
+    out.extend_from_slice(FILE_MAGIC);
+    out.extend_from_slice(salt.as_bytes());
+    out.push(b'\n');
+    out.extend_from_slice(&sealed);
+
+    let tmp = path.with_extension("scribe-tmp");
+    fs::write(&tmp, &out).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+pub fn import_encrypted(path: &Path, passphrase: &str) -> Result<String, String> {
+    let raw = fs::read(path).map_err(|e| e.to_string())?;
+    if !raw.starts_with(FILE_MAGIC) {
+        return Err("That is not an encrypted Scribe file.".into());
+    }
+    let rest = &raw[FILE_MAGIC.len()..];
+    let nl = rest
+        .iter()
+        .position(|b| *b == b'\n')
+        .ok_or("The file is damaged.")?;
+    let salt = String::from_utf8_lossy(&rest[..nl]).to_string();
+
+    let mut key = derive(passphrase, &salt)?;
+    let opened = open(&key, &rest[nl + 1..]);
+    key.zeroize();
+
+    let bytes = opened.map_err(|_| "That passphrase is wrong.".to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).to_string())
+}
+
 /* ------------------------------------------------------------------- hex */
 
 pub fn hex_encode(bytes: &[u8]) -> String {
@@ -291,6 +342,25 @@ mod tests {
         let master = [3u8; 32];
         assert_ne!(note_key(&master, "note-a"), note_key(&master, "note-b"));
         assert_eq!(note_key(&master, "note-a"), note_key(&master, "note-a"));
+    }
+
+    #[test]
+    fn an_exported_file_holds_no_plaintext_and_needs_the_passphrase() {
+        const CANARY: &str = "CANARY-EXPORT-9911";
+        let dir = std::env::temp_dir().join("scribe-export-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("note.scribe");
+
+        export_encrypted(&p, CANARY, "a good passphrase").unwrap();
+
+        let raw = fs::read(&p).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&raw).contains(CANARY),
+            "plaintext ended up in the exported file"
+        );
+        assert_eq!(import_encrypted(&p, "a good passphrase").unwrap(), CANARY);
+        assert!(import_encrypted(&p, "the wrong one").is_err());
     }
 
     #[test]

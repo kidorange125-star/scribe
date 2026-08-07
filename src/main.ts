@@ -128,6 +128,14 @@ let storageDir = "";
 let defaultEol = "LF";
 const closedStack: SessionEntry[] = [];
 
+/**
+ * Notes you closed on this device. Closing is not deleting — the note stays on the
+ * server and in the Library — but without this the pull half of sync sees a note it
+ * has no local copy of and helpfully downloads it again, so every closed tab
+ * reappeared a few seconds later.
+ */
+const dismissed = new Set<string>();
+
 /* ------------------------------------------------------------------- dom */
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -499,6 +507,8 @@ async function moveIntoEncrypted(n: Note, tier: Exclude<Tier, "plain">) {
     }
   }
 
+  // if the server delete failed, this stops sync resurrecting the plaintext copy
+  dismissed.add(n.syncId);
   notes = notes.filter((x) => x.id !== n.id);
   await invoke("journal_discard", { id: n.id }).catch(() => {});
 
@@ -768,7 +778,12 @@ function saveSessionSoon() {
     // The closed list is persisted too, so Ctrl+Shift+T still works after a restart
     // and a closed note's journal never becomes unreachable.
     void invoke("session_save", {
-      json: JSON.stringify({ activeId, entries, closed: closedStack.slice(-20) }),
+      json: JSON.stringify({
+        activeId,
+        entries,
+        closed: closedStack.slice(-20),
+        dismissed: [...dismissed],
+      }),
     }).catch(() => {});
   }, 400);
 }
@@ -883,6 +898,8 @@ function closeNote(id: string) {
   const n = notes.find((x) => x.id === id);
   if (!n) return;
   if (n.id === activeId) stash(n);
+  // remember that this one is closed here, so sync does not pull it back
+  dismissed.add(n.syncId);
 
   if (n.cloudOnly) {
     void closeCloudNote(n);
@@ -941,6 +958,8 @@ async function reopenClosed() {
   } catch {
     /* fall through with empty text rather than refusing to reopen */
   }
+  // deliberately reopening it means it is no longer dismissed
+  if (entry.syncId) dismissed.delete(entry.syncId);
   const n: Note = {
     ...entry,
     text,
@@ -1967,6 +1986,7 @@ async function syncNow(manual = false) {
     // --- pull notes this device has never seen ---
     for (const r of manifest.notes) {
       if (r.deleted) continue;
+      if (dismissed.has(r.id)) continue;
       if (notes.some((n) => n.syncId === r.id)) continue;
       const body = await backendGet(r.id);
       const n = await addNote(
@@ -2316,6 +2336,8 @@ function closeLibrary() {
 /** Opening from the cloud list gives a temporary local copy: close it and the
  *  local copy goes, once the upload is confirmed. */
 async function openCloudNote(r: { id: string; title: string }) {
+  // opening it from the Library is the deliberate act that un-dismisses it
+  dismissed.delete(r.id);
   const existing = notes.find((n) => n.syncId === r.id);
   if (existing) {
     selectNote(existing.id);
@@ -3284,8 +3306,10 @@ async function main() {
         activeId: string;
         entries: SessionEntry[];
         closed?: SessionEntry[];
+        dismissed?: string[];
       };
       closedStack.push(...(parsed.closed ?? []));
+      for (const id of parsed.dismissed ?? []) dismissed.add(id);
       for (const e of parsed.entries ?? []) {
         notes.push({
           ...e,

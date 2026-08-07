@@ -19,6 +19,10 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 struct AppState {
     dir: PathBuf,
     journal_dir: PathBuf,
+    /// Encrypted notes live here instead, never alongside the plain ones. Keeps the
+    /// two kinds physically separate, so a backup tool can take or skip the vault
+    /// wholesale and a stray plaintext file is obvious rather than buried.
+    vault_dir: PathBuf,
     journals: Mutex<HashMap<String, Journal>>,
     /// Protected-tier master key, from the Credential Manager.
     machine_key: Key,
@@ -28,6 +32,15 @@ struct AppState {
 }
 
 impl AppState {
+    /// Where a note of this tier is stored.
+    fn dir_for(&self, tier: Tier) -> &PathBuf {
+        if tier.encrypted() {
+            &self.vault_dir
+        } else {
+            &self.journal_dir
+        }
+    }
+
     /// The key a note's journal should be sealed with, or None for plain notes.
     fn key_for(&self, tier: Tier, id: &str) -> Result<Option<Key>, String> {
         Ok(match tier {
@@ -128,11 +141,16 @@ fn boot(state: State<AppState>) -> Result<Boot, String> {
     let mut sealed = Vec::new();
     let unlocked = state.vault_key.lock().map_err(err)?.is_some();
 
-    for id in journal::known_ids(&state.journal_dir) {
+    let mut ids = journal::known_ids(&state.journal_dir);
+    ids.extend(journal::known_ids(&state.vault_dir));
+    ids.sort();
+    ids.dedup();
+
+    for id in ids {
         let tier = tier_of(&state.dir, &id);
         match state.key_for(tier, &id) {
             Ok(key) => {
-                recovered.insert(id.clone(), journal::recover(&state.journal_dir, &id, key));
+                recovered.insert(id.clone(), journal::recover(state.dir_for(tier), &id, key));
             }
             // secure tier with the vault locked: the note exists, we just can't read it
             Err(_) => sealed.push(id.clone()),
@@ -209,12 +227,49 @@ fn vault_lock(state: State<AppState>) -> Result<(), String> {
     Ok(())
 }
 
+/// Titles are sealed alongside the note rather than left in `session.json`.
+/// "resignation letter" is worth hiding even when the body already is.
+fn meta_path(state: &AppState, id: &str) -> PathBuf {
+    state.vault_dir.join(format!("{id}.meta"))
+}
+
+#[tauri::command]
+fn note_title_set(
+    state: State<AppState>,
+    id: String,
+    tier: String,
+    title: String,
+) -> Result<(), String> {
+    let tier = Tier::from_str(&tier);
+    if !tier.encrypted() {
+        let _ = std::fs::remove_file(meta_path(&state, &id));
+        return Ok(());
+    }
+    let key = state
+        .key_for(tier, &id)?
+        .ok_or("no key for that tier".to_string())?;
+    let sealed = crypto::seal(&key, title.as_bytes())?;
+    std::fs::create_dir_all(&state.vault_dir).map_err(err)?;
+    std::fs::write(meta_path(&state, &id), sealed).map_err(err)
+}
+
+#[tauri::command]
+fn note_title_get(state: State<AppState>, id: String) -> Result<String, String> {
+    let tier = tier_of(&state.dir, &id);
+    let key = state
+        .key_for(tier, &id)?
+        .ok_or("no key for that tier".to_string())?;
+    let blob = std::fs::read(meta_path(&state, &id)).map_err(err)?;
+    let bytes = crypto::open(&key, &blob)?;
+    Ok(String::from_utf8_lossy(&bytes).to_string())
+}
+
 /// Reads a secure or protected note's text on demand, for unsealing in the UI.
 #[tauri::command]
 fn note_read(state: State<AppState>, id: String) -> Result<String, String> {
     let tier = tier_of(&state.dir, &id);
     let key = state.key_for(tier, &id)?;
-    Ok(journal::recover(&state.journal_dir, &id, key))
+    Ok(journal::recover(state.dir_for(tier), &id, key))
 }
 
 #[tauri::command]
@@ -232,7 +287,7 @@ fn journal_append(
     let j = match map.get_mut(&id) {
         Some(j) => j,
         None => {
-            let j = Journal::open(&state.journal_dir, &id, key).map_err(err)?;
+            let j = Journal::open(state.dir_for(tier), &id, key).map_err(err)?;
             map.entry(id.clone()).or_insert(j)
         }
     };
@@ -264,7 +319,7 @@ fn journal_snapshot(
         let _ = existing;
         map.remove(&id);
     }
-    let j = Journal::open(&state.journal_dir, &id, key).map_err(err)?;
+    let j = Journal::open(state.dir_for(tier), &id, key).map_err(err)?;
     let j = map.entry(id.clone()).or_insert(j);
     j.snapshot(&text).map_err(err)
 }
@@ -273,7 +328,10 @@ fn journal_snapshot(
 fn journal_discard(state: State<AppState>, id: String) -> Result<(), String> {
     let mut map = state.journals.lock().map_err(err)?;
     map.remove(&id);
+    // The note may be in either store, and after a tier change the tiers file may
+    // already disagree, so clear both rather than guess.
     Journal::discard(&state.journal_dir, &id);
+    Journal::discard(&state.vault_dir, &id);
     Ok(())
 }
 
@@ -406,7 +464,9 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from("."));
             let journal_dir = dir.join("journal");
+            let vault_dir = dir.join("vault");
             std::fs::create_dir_all(&journal_dir).ok();
+            std::fs::create_dir_all(&vault_dir).ok();
 
             let (cfg, _) = settings::load_settings(&dir);
 
@@ -418,6 +478,7 @@ pub fn run() {
             app.manage(AppState {
                 dir,
                 journal_dir,
+                vault_dir,
                 journals: Mutex::new(HashMap::new()),
                 machine_key,
                 vault_key: Mutex::new(None),
@@ -476,6 +537,8 @@ pub fn run() {
             http_json,
             note_set_tier,
             note_read,
+            note_title_set,
+            note_title_get,
             export_encrypted,
             import_encrypted,
             vault_status,

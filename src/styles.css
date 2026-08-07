@@ -787,6 +787,17 @@ kbd {
   min-width: 104px;
 }
 
+/* the tier reads in the sync colour when encrypted, so "this is protected" is
+   visible at a glance rather than buried in a menu */
+#stat-tier[data-tier="protected"],
+#stat-tier[data-tier="secure"] {
+  color: var(--flushed);
+}
+
+#stat-tier[data-tier="sealed"] {
+  color: var(--pending);
+}
+
 .status-gap {
   flex: 1;
 }

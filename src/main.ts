@@ -416,14 +416,17 @@ async function unsealAll() {
     if (!n.sealed) continue;
     try {
       n.text = await invoke<string>("note_read", { id: n.id });
+      n.syncedText = "";
       n.sealed = false;
     } catch {
       /* still locked; leave it sealed */
     }
   }
+  // selectNote, not just a re-render: the editor's readOnly flag and placeholder are
+  // set there, and without this an unlocked note stayed stubbornly uneditable.
+  await loadSealedTitles();
   renderTabs();
-  const a = active();
-  if (a && !a.sealed) editor.value = a.text;
+  if (activeId) selectNote(activeId);
   renderStatus();
 }
 
@@ -438,9 +441,8 @@ async function lockVault() {
       n.sealed = true;
     }
   }
-  const a = active();
-  if (a?.sealed) editor.value = "";
   renderTabs();
+  if (activeId) selectNote(activeId);
   renderStatus();
   flash("vault locked");
 }
@@ -457,6 +459,7 @@ async function newEncryptedNote(tier: Exclude<Tier, "plain">) {
   n.syncEnabled = false;
   notes.push(n);
   await invoke("note_set_tier", { id: n.id, tier });
+  await saveTitle(n);
   await seed(n);
   selectNote(n.id);
   saveSessionSoon();
@@ -484,6 +487,7 @@ async function moveIntoEncrypted(n: Note, tier: Exclude<Tier, "plain">) {
   copy.syncEnabled = false;
   notes.push(copy);
   await invoke("note_set_tier", { id: copy.id, tier });
+  await saveTitle(copy);
   await seed(copy);
 
   // Remove the server's plaintext copy before touching anything local.
@@ -513,8 +517,28 @@ async function moveIntoEncrypted(n: Note, tier: Exclude<Tier, "plain">) {
 /* ------------------------------------------------------------------ tabs */
 
 function titleFor(n: Note) {
+  if (n.sealed) return n.title || "locked note";
   if (n.path) return n.path.split(/[\\/]/).pop() || n.title;
-  return n.title;
+  return n.title || (n.tier === "secure" ? "secure note" : "untitled");
+}
+
+/** Titles of secure notes live sealed beside them; fetch them once unlocked. */
+async function loadSealedTitles() {
+  for (const n of notes) {
+    if (n.tier !== "secure" || n.sealed) continue;
+    try {
+      const t = await invoke<string>("note_title_get", { id: n.id });
+      if (t) n.title = t;
+    } catch {
+      /* no title stored yet */
+    }
+  }
+  renderTabs();
+}
+
+async function saveTitle(n: Note) {
+  if (n.tier === "plain") return;
+  await invoke("note_title_set", { id: n.id, tier: n.tier, title: n.title }).catch(() => {});
 }
 
 function isDirty(n: Note) {
@@ -689,6 +713,26 @@ function renderStatus() {
   editor.setAttribute("wrap", settings.wrap ? "soft" : "off");
   editor.spellcheck = settings.autocorrect;
   editor.setAttribute("autocorrect", settings.autocorrect ? "on" : "off");
+
+  // Encrypted notes have no "unsaved" state to show and no file behind them — the
+  // journal in the vault is the storage. Say which, so it never looks unsaved.
+  const tierEl = $<HTMLButtonElement>("stat-tier");
+  tierEl.hidden = n.tier === "plain";
+  if (n.tier !== "plain") {
+    const state = n.sealed ? "sealed" : n.tier;
+    tierEl.dataset.tier = state;
+    tierEl.textContent = n.sealed
+      ? "locked"
+      : n.tier === "secure"
+        ? "in vault"
+        : "protected";
+    tierEl.title = n.sealed
+      ? "Locked. Ctrl+Shift+U unlocks the vault."
+      : n.tier === "secure"
+        ? "Encrypted with your passphrase and saved continuously in the vault. Never synced, never sent to a model, never written as plain text."
+        : "Encrypted at rest and saved continuously in the vault. Readable by agents through the MCP server.";
+  }
+
   renderCaret();
   renderCloud();
 }
@@ -703,7 +747,8 @@ function saveSessionSoon() {
     sessionTimer = null;
     const entries: SessionEntry[] = notes.map((n) => ({
       id: n.id,
-      title: n.title,
+      // A secure note's title is sealed in the vault, not left readable here.
+      title: n.tier === "secure" ? "" : n.title,
       path: n.path,
       encoding: n.encoding,
       bom: n.bom,
@@ -946,7 +991,9 @@ async function saveNote(forcePicker = false) {
   // The single most important guard in the app. Writing an encrypted note through
   // the ordinary save path would put its plaintext on disk and undo everything.
   if (encrypted(n)) {
-    flash("encrypted note - use Export encrypted, it will not be written as .txt");
+    // It is already saved — continuously, in the vault. There is nothing for Ctrl+S
+    // to do except offer the one export that keeps it encrypted.
+    flash("already saved in the vault - exporting encrypted instead of .txt");
     await exportEncrypted();
     return;
   }
@@ -998,6 +1045,39 @@ async function exportEncrypted() {
     flash("exported, encrypted - the passphrase is not stored anywhere");
   } catch (e) {
     flash(String(e));
+  }
+}
+
+/**
+ * Deliberate, explicit decryption to a plain file. Encryption you cannot get back
+ * out of is a trap, so this exists — but it says exactly what it is doing first.
+ */
+async function exportPlain() {
+  const n = active();
+  if (!n || n.sealed) return;
+  if (encrypted(n)) {
+    const ok = await askConsent(
+      `Write "${titleFor(n)}" out as ordinary readable text? Anything on this machine will be able to read that file.`,
+      "write plain text"
+    );
+    if (!ok) return;
+  }
+  const picked = await saveDialog({
+    defaultPath: `${titleFor(n)}.txt`,
+    filters: [{ name: "Text", extensions: ["txt", "md"] }],
+  });
+  if (typeof picked !== "string") return;
+  try {
+    await invoke("save_file", {
+      path: picked,
+      text: n.text,
+      encoding: n.encoding,
+      bom: n.bom,
+      eol: n.eol,
+    });
+    flash("exported as plain text - that copy is not encrypted");
+  } catch (e) {
+    flash(`could not export: ${e}`);
   }
 }
 
@@ -1527,6 +1607,11 @@ function buildCommands(): Cmd[] {
       run: () => void newEncryptedNote("protected"),
     },
     { id: "export-enc", title: "Export encrypted...", run: () => void exportEncrypted() },
+    {
+      id: "export-plain",
+      title: "Export as plain text (decrypts it)...",
+      run: () => void exportPlain(),
+    },
     { id: "open-enc", title: "Open encrypted...", run: () => void openEncrypted() },
     { id: "open", title: "Open a file", keys: "Ctrl+O", run: () => void openFile() },
     { id: "save", title: "Save", keys: "Ctrl+S", run: () => void saveNote() },
@@ -2630,6 +2715,11 @@ const MENUS: { name: string; items: () => MenuItem[] }[] = [
           label: "Export encrypted...",
           disabled: !n || n.sealed,
           run: () => void exportEncrypted(),
+        },
+        {
+          label: "Export as plain text...",
+          disabled: !n || n.sealed,
+          run: () => void exportPlain(),
         },
         { label: "Open encrypted...", run: () => void openEncrypted() },
         SEP,

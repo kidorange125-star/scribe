@@ -149,6 +149,46 @@ fn default_eol() -> String {
     textio::default_eol().to_string()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpReply {
+    status: u16,
+    body: String,
+}
+
+/// All backend traffic goes through here rather than the webview's `fetch`.
+///
+/// WebView2 fails the CORS preflight that a bearer token forces, even though the
+/// same request succeeds from Chrome and from curl against the identical server.
+/// A native client has no preflight and no origin, so the whole class of problem
+/// disappears — the same reasoning that put bring-your-own storage in Rust.
+#[tauri::command]
+async fn http_json(
+    method: String,
+    url: String,
+    token: String,
+    body: Option<String>,
+) -> Result<HttpReply, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("Scribe")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+    let mut req = client.request(m, &url);
+    if !token.is_empty() {
+        req = req.bearer_auth(&token);
+    }
+    if let Some(b) = body {
+        req = req.header("content-type", "application/json").body(b);
+    }
+
+    let res = req.send().await.map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    let body = res.text().await.unwrap_or_default();
+    Ok(HttpReply { status, body })
+}
+
 /// Keeps the Windows title bar in step with the app's own theme. Without this a
 /// dark editor sits under a bright white caption bar, which is the exact complaint
 /// people make about half-done dark modes.
@@ -239,6 +279,7 @@ pub fn run() {
             save_file,
             default_eol,
             set_window_theme,
+            http_json,
             ready,
             byo::byo_check,
             byo::byo_list,

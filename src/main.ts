@@ -28,6 +28,7 @@ interface Settings {
   cloudEmail: string;
   cloudTier: string;
   syncOn: boolean;
+  syncAccount: string;
   byoStorage: boolean;
   byoEndpoint: string;
   byoBucket: string;
@@ -1030,17 +1031,19 @@ async function aiViaScribe(note: Note) {
     aiHint.textContent = "";
     return;
   }
-  const res = await fetch(`${settings.cloudUrl.replace(/\/$/, "")}/api/ai/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${settings.cloudToken}` },
-    body: JSON.stringify({
-      messages: aiHistory.slice(-8),
-      note: { title: titleFor(note), text: note.text },
-      agentic: true,
-    }),
+  const res = await cloudCall("/api/ai/chat", "POST", {
+    messages: aiHistory.slice(-8),
+    note: { title: titleFor(note), text: note.text },
+    agentic: true,
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
+  const data = res.data as {
+    error?: string;
+    reply?: string;
+    model?: string;
+    edit?: AiEdit;
+    creditsRemainingMicroUsd?: number;
+  };
+  if (res.status < 200 || res.status >= 300) {
     aiSay("", data.error ?? `Request failed (${res.status}).`, "error");
     aiHint.textContent = "";
     return;
@@ -1427,15 +1430,34 @@ let cloudAccount: CloudAccount | null = null;
 
 const base = () => settings.cloudUrl.replace(/\/$/, "");
 
+/** Goes through Rust, not the webview — see the note on `http_json`. */
+async function cloudCall(
+  path: string,
+  method = "GET",
+  body?: unknown
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  const reply = await invoke<{ status: number; body: string }>("http_json", {
+    method,
+    url: `${base()}${path}`,
+    token: settings.cloudToken,
+    body: body === undefined ? null : JSON.stringify(body),
+  });
+  let data: Record<string, unknown> = {};
+  try {
+    data = JSON.parse(reply.body);
+  } catch {
+    /* a non-JSON body is reported through the status alone */
+  }
+  return { status: reply.status, data };
+}
+
 async function cloudFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...((init.headers as Record<string, string>) ?? {}),
-  };
-  if (settings.cloudToken) headers["Authorization"] = `Bearer ${settings.cloudToken}`;
-  const res = await fetch(`${base()}${path}`, { ...init, headers });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as { error?: string }).error ?? `Request failed (${res.status}).`);
+  const method = init.method ?? "GET";
+  const body = init.body ? JSON.parse(init.body as string) : undefined;
+  const { status, data } = await cloudCall(path, method, body);
+  if (status < 200 || status >= 300) {
+    throw new Error((data as { error?: string }).error ?? `Request failed (${status}).`);
+  }
   return data as T;
 }
 
@@ -1540,6 +1562,11 @@ const changedSinceSync = (n: Note) => n.text !== n.syncedText;
 function setSync(state: SyncState, message = "") {
   syncState = state;
   syncMessage = message;
+  if (state === "error" && message) {
+    // surfaced to disk as well as the status bar, so a failure is diagnosable
+    // without having to read the tooltip
+    void invoke("ready", { info: JSON.stringify({ syncError: message }) }).catch(() => {});
+  }
   renderCloud();
 }
 
@@ -1618,8 +1645,17 @@ async function syncNow(manual = false) {
     if (!byoOn()) await refreshAccount();
     setSync("synced");
   } catch (e) {
-    setSync("error", e instanceof Error ? e.message : String(e));
-    if (manual) flash(syncMessage);
+    let detail = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+    // A bare "Failed to fetch" says nothing. Probe the public endpoint so the
+    // report distinguishes "no network from this webview" from "this request".
+    try {
+      const probe = await fetch(`${base()}/api/config`);
+      detail += ` | probe /api/config -> ${probe.status}`;
+    } catch (pe) {
+      detail += ` | probe also failed: ${pe instanceof Error ? pe.message : String(pe)}`;
+    }
+    setSync("error", detail);
+    if (manual) flash(detail);
   } finally {
     syncing = false;
     renderCloud();
@@ -1628,12 +1664,16 @@ async function syncNow(manual = false) {
 
 async function pushNote(n: Note): Promise<"ok" | "conflict" | "error"> {
   if (byoOn()) return pushNoteByo(n);
-  const res = await fetch(`${base()}/api/notes/${n.syncId}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${settings.cloudToken}` },
-    body: JSON.stringify({ title: titleFor(n), text: n.text, baseUpdatedAt: n.syncedAt }),
-  });
-  const data = await res.json().catch(() => ({}));
+  const res = await cloudCall(`/api/notes/${n.syncId}`, "PUT", {
+    title: titleFor(n),
+    text: n.text,
+    baseUpdatedAt: n.syncedAt,
+  }).catch(() => ({ status: 0, data: {} as Record<string, unknown> }));
+  const data = res.data as {
+    server?: { text: string; updatedAt: number };
+    error?: string;
+    updatedAt?: number;
+  };
 
   if (res.status === 409 && data.server) {
     // Both sides moved. Keep the server's copy as a separate note, then let this
@@ -1660,12 +1700,12 @@ async function pushNote(n: Note): Promise<"ok" | "conflict" | "error"> {
     flash(data.error ?? "Out of storage.");
     return "error";
   }
-  if (!res.ok) {
+  if (res.status < 200 || res.status >= 300) {
     setSync("error", data.error ?? `Sync failed (${res.status}).`);
     return "error";
   }
 
-  n.syncedAt = data.updatedAt;
+  n.syncedAt = data.updatedAt ?? n.syncedAt;
   n.syncedText = n.text;
   saveSessionSoon();
   return "ok";
@@ -2689,6 +2729,23 @@ async function main() {
     if (b.firstRun) await persistSettings();
   }
 
+  // Sync state is per account. Signing into a different one makes every "already
+  // synced" marker a lie — the new account has none of these notes — so it is
+  // cleared, which pushes everything up rather than silently stranding it.
+  const who = settings.cloudEmail || "";
+  if (settings.syncAccount !== who) {
+    for (const n of notes) {
+      // A fresh id too, not just fresh state: note ids are owned by an account
+      // server-side, so reusing the old ones would collide with the old account.
+      n.syncId = crypto.randomUUID();
+      n.syncedAt = 0;
+      n.syncedText = "";
+    }
+    settings.syncAccount = who;
+    await persistSettings();
+    saveSessionSoon();
+  }
+
   selectNote(activeId);
   renderDurability();
   wireEvents();
@@ -2696,9 +2753,13 @@ async function main() {
   // Nothing open and not a first run: the library is more use than an empty buffer.
   if (!restored && !b.firstRun) void openLibrary();
   // Never blocks startup: the app is fully usable while this is in flight, or if it fails.
-  void refreshAccount().then(() => {
-    if (syncable()) void syncNow();
-  });
+  // finally, not then: whether the account lookup succeeds has no bearing on whether
+  // your notes should be uploaded, and a rejection here used to skip the sync silently.
+  void refreshAccount()
+    .catch(() => {})
+    .finally(() => {
+      if (syncable()) void syncNow();
+    });
   const nav = performance.getEntriesByType("navigation")[0] as
     | PerformanceNavigationTiming
     | undefined;

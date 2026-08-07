@@ -22,6 +22,8 @@ encoding_rs = "0.8"
 chardetng = "0.1"
 aws-sdk-s3 = "1"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
+keyring = { version = "3", features = ["windows-native"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "charset", "http2"] }
 
 [profile.release]
 opt-level = 3
